@@ -3,7 +3,7 @@ import { Vemetric } from '../src/client';
 
 type Listener = () => void;
 
-describe('Activity heartbeats and page leave', () => {
+describe('Page leave tracking', () => {
   let windowListeners: Map<string, Listener[]>;
   let documentListeners: Map<string, Listener[]>;
   let visibilityState: DocumentVisibilityState;
@@ -90,115 +90,74 @@ describe('Activity heartbeats and page leave', () => {
 
   const pageLeaveCalls = () => sendBeaconMock.mock.calls.filter(([url]) => String(url).endsWith('/l'));
 
-  it('sends periodic heartbeats via /l while visible and active', () => {
-    createClient();
-
-    expect(pageLeaveCalls()).toHaveLength(0);
-
-    vi.advanceTimersByTime(60_000);
-    expect(pageLeaveCalls()).toHaveLength(1);
-
-    // Keep user active before idle timeout
-    vi.advanceTimersByTime(30_000);
-    emitWindow('scroll');
-    vi.advanceTimersByTime(30_000);
-    expect(pageLeaveCalls()).toHaveLength(2);
-  });
-
-  it('stops heartbeating after the idle timeout and resumes on user interaction', () => {
-    createClient();
-
-    // Heartbeats at 60s and 120s; at 180s the user has been idle for 3 minutes
-    vi.advanceTimersByTime(60_000);
-    expect(pageLeaveCalls()).toHaveLength(1);
-
-    vi.advanceTimersByTime(60_000);
-    expect(pageLeaveCalls()).toHaveLength(2);
-
-    vi.advanceTimersByTime(60_000);
-    expect(pageLeaveCalls()).toHaveLength(2);
-
-    // No further heartbeats while idle, and closing an idle tab does not send a stale /l
-    vi.advanceTimersByTime(5 * 60_000);
-    expect(pageLeaveCalls()).toHaveLength(2);
-
-    // User interacts again after being idle -> immediately extends session and resumes heartbeats
-    emitWindow('pointerdown');
-    expect(pageLeaveCalls()).toHaveLength(3);
-
-    vi.advanceTimersByTime(60_000);
-    expect(pageLeaveCalls()).toHaveLength(4);
-  });
-
-  it('does not send a final /l when an idle tab is later hidden or closed', () => {
-    createClient();
-
-    vi.advanceTimersByTime(4 * 60_000);
-    expect(pageLeaveCalls()).toHaveLength(2);
-
-    setVisibility('hidden');
-    emitWindow('pagehide');
-    expect(pageLeaveCalls()).toHaveLength(2);
-  });
-
-  it('pauses heartbeats when hidden, sends one deduplicated final /l, and resumes when visible', () => {
+  it('sends one deduplicated /l beacon when hidden and then left via pagehide', () => {
     createClient();
 
     vi.advanceTimersByTime(15_000);
     setVisibility('hidden');
     expect(pageLeaveCalls()).toHaveLength(1);
 
-    // Immediate pagehide after visibilitychange does not duplicate the beacon
+    // Back-to-back pagehide does not duplicate the beacon
     emitWindow('pagehide');
     expect(pageLeaveCalls()).toHaveLength(1);
 
-    // Stay hidden for 2 minutes: no heartbeats while hidden
-    vi.advanceTimersByTime(2 * 60_000);
-    expect(pageLeaveCalls()).toHaveLength(1);
-
-    // Closing while still hidden does not extend the session
+    // Closing a tab that stayed hidden does not send another stale /l
+    vi.advanceTimersByTime(5 * 60_000);
     emitWindow('pagehide');
     expect(pageLeaveCalls()).toHaveLength(1);
-
-    // Returning to the tab after >= 60s sends an immediate heartbeat and resumes cadence
-    setVisibility('visible');
-    expect(pageLeaveCalls()).toHaveLength(2);
-
-    vi.advanceTimersByTime(60_000);
-    expect(pageLeaveCalls()).toHaveLength(3);
   });
 
-  it('resets the heartbeat schedule when another event is tracked', async () => {
+  it('sends /l again after returning to the tab and leaving later', () => {
+    createClient();
+
+    vi.advanceTimersByTime(15_000);
+    setVisibility('hidden');
+    expect(pageLeaveCalls()).toHaveLength(1);
+
+    vi.advanceTimersByTime(60_000);
+    setVisibility('visible');
+    expect(pageLeaveCalls()).toHaveLength(1);
+
+    vi.advanceTimersByTime(20_000);
+    setVisibility('hidden');
+    expect(pageLeaveCalls()).toHaveLength(2);
+  });
+
+  it('skips /l when hiding within 1 second of a tracked event', async () => {
     const client = createClient();
 
-    vi.advanceTimersByTime(45_000);
-    await client.trackEvent('ClickedCTA');
-
-    // Only 15s after the event -> no redundant heartbeat yet
-    vi.advanceTimersByTime(15_000);
+    vi.advanceTimersByTime(500);
+    setVisibility('hidden');
     expect(pageLeaveCalls()).toHaveLength(0);
 
-    // 60s after the event -> heartbeat fires
-    vi.advanceTimersByTime(45_000);
+    setVisibility('visible');
+    await client.trackEvent('ClickedCTA');
+    vi.advanceTimersByTime(2_000);
+    setVisibility('hidden');
     expect(pageLeaveCalls()).toHaveLength(1);
   });
 
-  it('does not send heartbeats before any session event is tracked or after resetUser', async () => {
+  it('does not send /l before any session event or after resetUser', async () => {
     const client = createClient({ trackPageViews: false });
 
-    vi.advanceTimersByTime(2 * 60_000);
+    vi.advanceTimersByTime(10_000);
+    setVisibility('hidden');
     expect(pageLeaveCalls()).toHaveLength(0);
 
+    setVisibility('visible');
     await client.trackEvent('SignedUp');
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(10_000);
+    setVisibility('hidden');
     expect(pageLeaveCalls()).toHaveLength(1);
 
+    setVisibility('visible');
     await client.resetUser();
-    vi.advanceTimersByTime(2 * 60_000);
+    vi.advanceTimersByTime(10_000);
+    setVisibility('hidden');
     expect(pageLeaveCalls()).toHaveLength(1);
   });
 
-  it('does not send heartbeats or final leave for a tab loaded in the background and never viewed', () => {
+  it('does not send /l for a tab loaded in the background and closed without being viewed', () => {
     visibilityState = 'hidden';
     createClient();
 
