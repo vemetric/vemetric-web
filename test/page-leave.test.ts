@@ -90,12 +90,18 @@ describe('Page leave tracking', () => {
 
   const pageLeaveCalls = () => sendBeaconMock.mock.calls.filter(([url]) => String(url).endsWith('/l'));
 
-  it('sends one deduplicated /l beacon when hidden and then left via pagehide', () => {
+  it('sends one deduplicated /l beacon as a plain JSON string when hidden and then left via pagehide', () => {
     createClient();
 
     vi.advanceTimersByTime(15_000);
     setVisibility('hidden');
     expect(pageLeaveCalls()).toHaveLength(1);
+    const [, body] = pageLeaveCalls()[0];
+    expect(typeof body).toBe('string');
+    expect(JSON.parse(body)).toMatchObject({
+      Token: 'test-token',
+      url: 'https://example.com/initial/path',
+    });
 
     // Back-to-back pagehide does not duplicate the beacon
     emitWindow('pagehide');
