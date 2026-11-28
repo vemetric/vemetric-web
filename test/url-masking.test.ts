@@ -128,14 +128,6 @@ describe('URL Masking', () => {
   it('should handle beacon events with masked URLs', async () => {
     mockUrl('https://example.com/product/789/detail/efg');
 
-    // Mock the Blob constructor
-    Blob = vi.fn().mockImplementation(function (content) {
-      return {
-        content: content[0],
-        type: content[1],
-      };
-    });
-
     // Mock navigator.sendBeacon
     navigator.sendBeacon = vi.fn();
 
@@ -153,9 +145,10 @@ describe('URL Masking', () => {
       expect(navigator.sendBeacon).toHaveBeenCalled();
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const blobArg = (navigator.sendBeacon as any).mock.calls[0][1];
-      const blobContent = JSON.parse(blobArg.content);
-      expect(blobContent.url).toBe('https://example.com/product/*/detail/*');
+      const bodyArg = (navigator.sendBeacon as any).mock.calls[0][1];
+      expect(typeof bodyArg).toBe('string');
+      const bodyContent = JSON.parse(bodyArg);
+      expect(bodyContent.url).toBe('https://example.com/product/*/detail/*');
     });
   });
 });

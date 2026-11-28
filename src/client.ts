@@ -24,6 +24,9 @@ const DATA_ATTRIBUTE_EVENT = 'data-vmtrc';
 const KEY_DISPLAY_NAME = '_vmDn';
 const KEY_CONTEXT_ID = '_vmCtx';
 
+// Avoid duplicate /l beacons when visibilitychange and pagehide fire back-to-back.
+const MIN_PAGE_LEAVE_GAP_MS = 1_000;
+
 function getContextId() {
   if (!sessionStorage.getItem(KEY_CONTEXT_ID)) {
     sessionStorage.setItem(KEY_CONTEXT_ID, (Math.random() + '').replace('0.', ''));
@@ -114,11 +117,17 @@ function getBasicEventHeaders() {
   };
 }
 
+function isPageHidden() {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+}
+
 export class Vemetric implements IVemetric {
   private options: Options = DEFAULT_OPTIONS;
   private isInitialized = false;
   private isIdentifying = false;
   private lastViewedPage?: string;
+  private needsPageLeave = false;
+  private lastSignalAt = 0;
 
   init(options: Options) {
     if (this.isInitialized) {
@@ -133,14 +142,32 @@ export class Vemetric implements IVemetric {
     this.options = { ...DEFAULT_OPTIONS, ...options };
     this.options.maskPaths?.sort((a, b) => b.length - a.length);
     this.isInitialized = true;
+    this.needsPageLeave = false;
+    this.lastSignalAt = 0;
 
     if (isLocalhostBlocked(this.options)) {
       console.warn('Vemetric is ignoring requests because it is running on localhost.');
     }
 
-    window.addEventListener('beforeunload', () => {
-      this.trackPageLeave();
+    const onLeave = () => {
+      if (!this.lastSignalAt || !this.needsPageLeave) {
+        return;
+      }
+      const now = Date.now();
+      this.needsPageLeave = false;
+      if (now - this.lastSignalAt >= MIN_PAGE_LEAVE_GAP_MS) {
+        this.lastSignalAt = now;
+        this.sendBeacon('/l', getBasicEventData(this.options));
+      }
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (isPageHidden()) {
+        onLeave();
+      } else if (this.lastSignalAt) {
+        this.needsPageLeave = true;
+      }
     });
+    window.addEventListener('pagehide', onLeave);
 
     if (this.options.trackPageViews) {
       this.trackPageView();
@@ -227,13 +254,8 @@ export class Vemetric implements IVemetric {
       return;
     }
 
-    const baseHeaders = getBaseHeaders(this.options);
-    const headers = { ...baseHeaders, ..._headers };
-
-    const blob = new Blob([JSON.stringify({ ...payload, ...headers })], {
-      type: 'application/json',
-    });
-    navigator.sendBeacon(`${this.options.host}${path}`, blob);
+    const body = JSON.stringify({ ...payload, ...getBaseHeaders(this.options), ..._headers });
+    navigator.sendBeacon(`${this.options.host}${path}`, body);
   }
 
   async trackPageView() {
@@ -250,12 +272,9 @@ export class Vemetric implements IVemetric {
 
   trackPageLeave() {
     this.checkInitialized();
-
-    const payload = {
-      ...getBasicEventData(this.options),
-    };
-
-    this.sendBeacon('/l', payload);
+    this.needsPageLeave = false;
+    this.lastSignalAt = Date.now();
+    this.sendBeacon('/l', getBasicEventData(this.options));
   }
 
   async trackEvent(eventName: string, props: EventProps = {}) {
@@ -273,6 +292,11 @@ export class Vemetric implements IVemetric {
     }
     if (userData && Object.keys(userData).length > 0) {
       payload.userData = userData;
+    }
+
+    if (!this.ignoreRequest()) {
+      this.needsPageLeave = !isPageHidden();
+      this.lastSignalAt = Date.now();
     }
 
     if (beacon) {
@@ -341,6 +365,9 @@ export class Vemetric implements IVemetric {
 
   async resetUser() {
     this.checkInitialized();
+
+    this.needsPageLeave = false;
+    this.lastSignalAt = 0;
 
     sessionStorage.removeItem(KEY_IDENTIFIER);
     sessionStorage.removeItem(KEY_DISPLAY_NAME);
