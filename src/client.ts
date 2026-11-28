@@ -24,6 +24,15 @@ const DATA_ATTRIBUTE_EVENT = 'data-vmtrc';
 const KEY_DISPLAY_NAME = '_vmDn';
 const KEY_CONTEXT_ID = '_vmCtx';
 
+// Keep active sessions within Vemetric's 5-minute online window without excessive writes.
+const HEARTBEAT_INTERVAL_MS = 60_000;
+// Stop extending sessions when a visible tab has no user interaction.
+const IDLE_TIMEOUT_MS = 3 * 60_000;
+// Avoid duplicate /l beacons when visibilitychange and pagehide fire back-to-back.
+const MIN_FINAL_SIGNAL_GAP_MS = 1_000;
+const ACTIVITY_THROTTLE_MS = 1_000;
+const USER_ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'scroll', 'touchstart', 'mousemove'] as const;
+
 function getContextId() {
   if (!sessionStorage.getItem(KEY_CONTEXT_ID)) {
     sessionStorage.setItem(KEY_CONTEXT_ID, (Math.random() + '').replace('0.', ''));
@@ -119,6 +128,12 @@ export class Vemetric implements IVemetric {
   private isInitialized = false;
   private isIdentifying = false;
   private lastViewedPage?: string;
+  private heartbeatTimer?: ReturnType<typeof setTimeout>;
+  private activityListenersAttached = false;
+  private hasSessionActivity = false;
+  private needsFinalSignal = false;
+  private lastSignalAt = 0;
+  private lastInteractionAt = 0;
 
   init(options: Options) {
     if (this.isInitialized) {
@@ -133,14 +148,17 @@ export class Vemetric implements IVemetric {
     this.options = { ...DEFAULT_OPTIONS, ...options };
     this.options.maskPaths?.sort((a, b) => b.length - a.length);
     this.isInitialized = true;
+    this.clearHeartbeatTimer();
+    this.hasSessionActivity = false;
+    this.needsFinalSignal = false;
+    this.lastSignalAt = 0;
+    this.lastInteractionAt = Date.now();
 
     if (isLocalhostBlocked(this.options)) {
       console.warn('Vemetric is ignoring requests because it is running on localhost.');
     }
 
-    window.addEventListener('beforeunload', () => {
-      this.trackPageLeave();
-    });
+    this.enableActivityTracking();
 
     if (this.options.trackPageViews) {
       this.trackPageView();
@@ -154,6 +172,148 @@ export class Vemetric implements IVemetric {
     }
 
     return true;
+  }
+
+  private isPageHidden() {
+    return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  }
+
+  private clearHeartbeatTimer() {
+    if (this.heartbeatTimer !== undefined) {
+      clearTimeout(this.heartbeatTimer);
+      this.heartbeatTimer = undefined;
+    }
+  }
+
+  private enableActivityTracking() {
+    if (this.activityListenersAttached) {
+      return;
+    }
+    this.activityListenersAttached = true;
+
+    document.addEventListener('visibilitychange', () => {
+      this.onVisibilityChange();
+    });
+    window.addEventListener('pagehide', () => {
+      this.sendFinalActivitySignal();
+    });
+    USER_ACTIVITY_EVENTS.forEach((eventName) => {
+      window.addEventListener(eventName, () => this.onUserActivity(), { passive: true });
+    });
+  }
+
+  private onUserActivity() {
+    const now = Date.now();
+    if (now - this.lastInteractionAt < ACTIVITY_THROTTLE_MS) {
+      return;
+    }
+
+    this.lastInteractionAt = now;
+    if (!this.hasSessionActivity || this.isPageHidden()) {
+      return;
+    }
+
+    this.needsFinalSignal = true;
+    if (this.heartbeatTimer === undefined) {
+      if (now - this.lastSignalAt >= HEARTBEAT_INTERVAL_MS) {
+        this.sendActivitySignal(now);
+      } else {
+        this.scheduleHeartbeat();
+      }
+    }
+  }
+
+  private onVisibilityChange() {
+    if (this.isPageHidden()) {
+      this.sendFinalActivitySignal();
+      return;
+    }
+
+    const now = Date.now();
+    this.lastInteractionAt = now;
+    if (!this.hasSessionActivity) {
+      return;
+    }
+
+    this.needsFinalSignal = true;
+    if (now - this.lastSignalAt >= HEARTBEAT_INTERVAL_MS) {
+      this.sendActivitySignal(now);
+    } else {
+      this.scheduleHeartbeat();
+    }
+  }
+
+  private scheduleHeartbeat() {
+    this.clearHeartbeatTimer();
+    if (!this.hasSessionActivity || this.isPageHidden() || this.ignoreRequest()) {
+      return;
+    }
+
+    const delay = Math.max(0, HEARTBEAT_INTERVAL_MS - (Date.now() - this.lastSignalAt));
+    this.heartbeatTimer = setTimeout(() => {
+      this.heartbeatTimer = undefined;
+      if (!this.hasSessionActivity || this.isPageHidden()) {
+        return;
+      }
+
+      const now = Date.now();
+      if (now - this.lastInteractionAt >= IDLE_TIMEOUT_MS) {
+        return;
+      }
+
+      this.sendActivitySignal(now);
+    }, delay);
+  }
+
+  private sendPageLeaveBeacon() {
+    const payload = {
+      ...getBasicEventData(this.options),
+    };
+
+    this.sendBeacon('/l', payload);
+  }
+
+  private sendActivitySignal(now = Date.now()) {
+    if (this.ignoreRequest()) {
+      return;
+    }
+
+    this.lastSignalAt = now;
+    this.needsFinalSignal = true;
+    this.sendPageLeaveBeacon();
+    this.scheduleHeartbeat();
+  }
+
+  private sendFinalActivitySignal() {
+    this.clearHeartbeatTimer();
+    if (!this.hasSessionActivity || !this.needsFinalSignal) {
+      return;
+    }
+
+    const now = Date.now();
+    this.needsFinalSignal = false;
+    if (now - this.lastInteractionAt >= IDLE_TIMEOUT_MS) {
+      return;
+    }
+    if (now - this.lastSignalAt < MIN_FINAL_SIGNAL_GAP_MS) {
+      return;
+    }
+
+    this.lastSignalAt = now;
+    this.sendPageLeaveBeacon();
+  }
+
+  private recordTrackedActivity() {
+    if (this.ignoreRequest()) {
+      return;
+    }
+
+    const now = Date.now();
+    this.hasSessionActivity = true;
+    this.needsFinalSignal = !this.isPageHidden();
+    this.lastSignalAt = now;
+    this.lastInteractionAt = now;
+    this.scheduleHeartbeat();
   }
 
   private checkInitialized() {
@@ -250,12 +410,10 @@ export class Vemetric implements IVemetric {
 
   trackPageLeave() {
     this.checkInitialized();
-
-    const payload = {
-      ...getBasicEventData(this.options),
-    };
-
-    this.sendBeacon('/l', payload);
+    this.clearHeartbeatTimer();
+    this.needsFinalSignal = false;
+    this.lastSignalAt = Date.now();
+    this.sendPageLeaveBeacon();
   }
 
   async trackEvent(eventName: string, props: EventProps = {}) {
@@ -274,6 +432,8 @@ export class Vemetric implements IVemetric {
     if (userData && Object.keys(userData).length > 0) {
       payload.userData = userData;
     }
+
+    this.recordTrackedActivity();
 
     if (beacon) {
       this.sendBeacon('/e', payload);
@@ -341,6 +501,11 @@ export class Vemetric implements IVemetric {
 
   async resetUser() {
     this.checkInitialized();
+
+    this.clearHeartbeatTimer();
+    this.hasSessionActivity = false;
+    this.needsFinalSignal = false;
+    this.lastSignalAt = 0;
 
     sessionStorage.removeItem(KEY_IDENTIFIER);
     sessionStorage.removeItem(KEY_DISPLAY_NAME);
