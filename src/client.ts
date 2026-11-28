@@ -157,7 +157,7 @@ export class Vemetric implements IVemetric {
       this.needsPageLeave = false;
       if (now - this.lastSignalAt >= MIN_PAGE_LEAVE_GAP_MS) {
         this.lastSignalAt = now;
-        this.sendBeacon('/l', getBasicEventData(this.options), undefined, true);
+        this.sendBeacon('/l', getBasicEventData(this.options));
       }
     };
     document.addEventListener('visibilitychange', () => {
@@ -249,21 +249,13 @@ export class Vemetric implements IVemetric {
     });
   }
 
-  private sendBeacon(
-    path: string,
-    payload?: Record<string, unknown>,
-    _headers?: Record<string, string | undefined>,
-    plainText = false,
-  ) {
+  private sendBeacon(path: string, payload?: Record<string, unknown>, _headers?: Record<string, string | undefined>) {
     if (this.ignoreRequest()) {
       return;
     }
 
     const body = JSON.stringify({ ...payload, ...getBaseHeaders(this.options), ..._headers });
-    navigator.sendBeacon(
-      `${this.options.host}${path}`,
-      plainText ? body : new Blob([body], { type: 'application/json' }),
-    );
+    navigator.sendBeacon(`${this.options.host}${path}`, body);
   }
 
   async trackPageView() {
@@ -282,7 +274,7 @@ export class Vemetric implements IVemetric {
     this.checkInitialized();
     this.needsPageLeave = false;
     this.lastSignalAt = Date.now();
-    this.sendBeacon('/l', getBasicEventData(this.options), undefined, true);
+    this.sendBeacon('/l', getBasicEventData(this.options));
   }
 
   async trackEvent(eventName: string, props: EventProps = {}) {
