@@ -117,13 +117,16 @@ function getBasicEventHeaders() {
   };
 }
 
+function isPageHidden() {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+}
+
 export class Vemetric implements IVemetric {
   private options: Options = DEFAULT_OPTIONS;
   private isInitialized = false;
   private isIdentifying = false;
   private lastViewedPage?: string;
   private leaveListenersAttached = false;
-  private hasSessionActivity = false;
   private needsPageLeave = false;
   private lastSignalAt = 0;
 
@@ -140,7 +143,6 @@ export class Vemetric implements IVemetric {
     this.options = { ...DEFAULT_OPTIONS, ...options };
     this.options.maskPaths?.sort((a, b) => b.length - a.length);
     this.isInitialized = true;
-    this.hasSessionActivity = false;
     this.needsPageLeave = false;
     this.lastSignalAt = 0;
 
@@ -148,7 +150,28 @@ export class Vemetric implements IVemetric {
       console.warn('Vemetric is ignoring requests because it is running on localhost.');
     }
 
-    this.enablePageLeaveTracking();
+    if (!this.leaveListenersAttached) {
+      this.leaveListenersAttached = true;
+      const onLeave = () => {
+        if (!this.lastSignalAt || !this.needsPageLeave) {
+          return;
+        }
+        const now = Date.now();
+        this.needsPageLeave = false;
+        if (now - this.lastSignalAt >= MIN_PAGE_LEAVE_GAP_MS) {
+          this.lastSignalAt = now;
+          this.sendBeacon('/l', getBasicEventData(this.options));
+        }
+      };
+      document.addEventListener('visibilitychange', () => {
+        if (isPageHidden()) {
+          onLeave();
+        } else if (this.lastSignalAt) {
+          this.needsPageLeave = true;
+        }
+      });
+      window.addEventListener('pagehide', onLeave);
+    }
 
     if (this.options.trackPageViews) {
       this.trackPageView();
@@ -162,61 +185,6 @@ export class Vemetric implements IVemetric {
     }
 
     return true;
-  }
-
-  private isPageHidden() {
-    return typeof document !== 'undefined' && document.visibilityState === 'hidden';
-  }
-
-  private enablePageLeaveTracking() {
-    if (this.leaveListenersAttached) {
-      return;
-    }
-    this.leaveListenersAttached = true;
-
-    document.addEventListener('visibilitychange', () => {
-      if (this.isPageHidden()) {
-        this.sendFinalPageLeave();
-      } else if (this.hasSessionActivity) {
-        this.needsPageLeave = true;
-      }
-    });
-    window.addEventListener('pagehide', () => {
-      this.sendFinalPageLeave();
-    });
-  }
-
-  private sendPageLeaveBeacon() {
-    const payload = {
-      ...getBasicEventData(this.options),
-    };
-
-    this.sendBeacon('/l', payload);
-  }
-
-  private sendFinalPageLeave() {
-    if (!this.hasSessionActivity || !this.needsPageLeave) {
-      return;
-    }
-
-    const now = Date.now();
-    this.needsPageLeave = false;
-    if (now - this.lastSignalAt < MIN_PAGE_LEAVE_GAP_MS) {
-      return;
-    }
-
-    this.lastSignalAt = now;
-    this.sendPageLeaveBeacon();
-  }
-
-  private recordTrackedActivity() {
-    if (this.ignoreRequest()) {
-      return;
-    }
-
-    this.hasSessionActivity = true;
-    this.needsPageLeave = !this.isPageHidden();
-    this.lastSignalAt = Date.now();
   }
 
   private checkInitialized() {
@@ -315,7 +283,7 @@ export class Vemetric implements IVemetric {
     this.checkInitialized();
     this.needsPageLeave = false;
     this.lastSignalAt = Date.now();
-    this.sendPageLeaveBeacon();
+    this.sendBeacon('/l', getBasicEventData(this.options));
   }
 
   async trackEvent(eventName: string, props: EventProps = {}) {
@@ -335,7 +303,10 @@ export class Vemetric implements IVemetric {
       payload.userData = userData;
     }
 
-    this.recordTrackedActivity();
+    if (!this.ignoreRequest()) {
+      this.needsPageLeave = !isPageHidden();
+      this.lastSignalAt = Date.now();
+    }
 
     if (beacon) {
       this.sendBeacon('/e', payload);
@@ -404,7 +375,6 @@ export class Vemetric implements IVemetric {
   async resetUser() {
     this.checkInitialized();
 
-    this.hasSessionActivity = false;
     this.needsPageLeave = false;
     this.lastSignalAt = 0;
 
