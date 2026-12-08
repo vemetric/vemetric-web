@@ -316,4 +316,42 @@ describe('CDN loader offline resilience and queue bounding', () => {
     expect(trackEventSpy).toHaveBeenNthCalledWith(2, 'LegacyEvent', {});
     expect(window.vmtrcq).toHaveLength(0);
   });
+
+  it('preserves active virtual path from skipped stale trackPageView for subsequent fresh events', async () => {
+    const { Vemetric } = await import('../src/client');
+    const sendRequestSpy = vi
+      .spyOn(Vemetric.prototype as unknown as { sendRequest: (...args: unknown[]) => Promise<void> }, 'sendRequest')
+      .mockResolvedValue(undefined);
+
+    const now = Date.now();
+    const stalePageView: QueuedItem = Object.assign(['trackPageView', '/studio'] as QueuedItem, {
+      _ts: now - 10 * 60 * 1000,
+    });
+    const freshEvent: QueuedItem = Object.assign(['trackEvent', 'ExportVideo', {}] as QueuedItem, {
+      _ts: now - 5 * 1000,
+    });
+
+    window.vmtrcq = [stalePageView, freshEvent];
+
+    const scriptEl = document.createElement('script') as unknown as MockScriptElement;
+    scriptEl.dataset.token = 'test-token';
+    scriptEl.dataset.baseUrl = 'https://app.reelkit.so';
+    scriptEl.dataset.trackPageViews = 'false';
+    Object.defineProperty(document, 'currentScript', {
+      configurable: true,
+      value: scriptEl,
+    });
+
+    await import('../src/main');
+
+    expect(sendRequestSpy).toHaveBeenCalledTimes(1);
+    expect(sendRequestSpy).toHaveBeenCalledWith(
+      '/e',
+      expect.objectContaining({
+        name: 'ExportVideo',
+        url: 'https://app.reelkit.so/studio',
+      }),
+      expect.any(Object),
+    );
+  });
 });

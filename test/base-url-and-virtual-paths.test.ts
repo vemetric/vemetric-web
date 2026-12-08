@@ -131,6 +131,24 @@ describe('baseUrl, virtual paths, outbound links, and offline handling', () => {
       );
     });
 
+    it('replaces file:// OS filesystem path with root path while preserving query and hash', async () => {
+      setLocation('file:///Users/alice/Applications/Reelkit.app/index.html?project=demo#timeline');
+      const { client, sendRequestMock } = createClient({
+        baseUrl: 'https://app.reelkit.so',
+      });
+
+      await client.trackEvent('OpenedProject');
+
+      expect(sendRequestMock).toHaveBeenCalledWith(
+        '/e',
+        expect.objectContaining({
+          name: 'OpenedProject',
+          url: 'https://app.reelkit.so/?project=demo#timeline',
+        }),
+        expect.any(Object),
+      );
+    });
+
     it('warns and ignores invalid baseUrl values', async () => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       setLocation('https://example.com/page');

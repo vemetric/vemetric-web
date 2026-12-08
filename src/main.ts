@@ -91,6 +91,9 @@ while (window.vmtrcq && window.vmtrcq.length > 0) {
     typeof item._ts === 'number' &&
     now - item._ts > MAX_QUEUED_EVENT_AGE_MS
   ) {
+    if (methodName === 'trackPageView') {
+      vemetric.setVirtualPath(args[0] as string | undefined);
+    }
     continue;
   }
   const result = executeMethod(methodName, ...args);

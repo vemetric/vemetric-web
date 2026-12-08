@@ -120,7 +120,11 @@ function getWindowUrl(baseUrl?: string): string {
 
   try {
     const current = new URL(window.location.href);
-    return resolveWithBase(baseUrl, `${current.pathname}${current.search}${current.hash}`);
+    const path =
+      current.protocol === 'file:'
+        ? `/${current.search}${current.hash}`
+        : `${current.pathname}${current.search}${current.hash}`;
+    return resolveWithBase(baseUrl, path);
   } catch {
     return resolveWithBase(baseUrl, '/');
   }
@@ -455,6 +459,14 @@ export class Vemetric implements IVemetric {
     } catch {
       // Ignore beacon failures in offline or restricted webview contexts
     }
+  }
+
+  setVirtualPath(path?: string) {
+    if (!this.isInitialized) {
+      return;
+    }
+
+    this.currentVirtualUrl = path !== undefined ? resolvePathUrl(path, this.options.baseUrl) : undefined;
   }
 
   async trackPageView(path?: string) {
