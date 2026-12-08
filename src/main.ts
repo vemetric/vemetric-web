@@ -1,6 +1,9 @@
 import { Vemetric, type Options } from './client';
 import type { VemetricMethod, QueueItem } from './types';
 
+const MAX_QUEUED_EVENT_AGE_MS = 5 * 60 * 1000;
+const STALE_SENSITIVE_METHODS = new Set<VemetricMethod>(['trackEvent', 'trackPageView', 'trackPageLeave']);
+
 const vemetric = new Vemetric();
 
 const executeMethod = (methodName: VemetricMethod, ...args: unknown[]) => {
@@ -22,6 +25,21 @@ if (scriptElement) {
   const host = scriptElement.getAttribute('data-host');
   if (host) {
     options.host = host;
+  }
+
+  const baseUrl = scriptElement.getAttribute('data-base-url');
+  if (baseUrl) {
+    options.baseUrl = baseUrl;
+  }
+
+  const appName = scriptElement.getAttribute('data-app-name');
+  if (appName) {
+    options.appName = appName;
+  }
+
+  const appVersion = scriptElement.getAttribute('data-app-version');
+  if (appVersion) {
+    options.appVersion = appVersion;
   }
 
   const allowCookies = scriptElement.getAttribute('data-allow-cookies');
@@ -64,7 +82,19 @@ window.vmtrc = (...queueItem: QueueItem) => {
 };
 
 // Process any existing queue items
+const now = Date.now();
 while (window.vmtrcq && window.vmtrcq.length > 0) {
-  const [methodName, ...args] = window.vmtrcq.shift()!;
-  executeMethod(methodName, ...args);
+  const item = window.vmtrcq.shift()!;
+  const [methodName, ...args] = item;
+  if (
+    STALE_SENSITIVE_METHODS.has(methodName) &&
+    typeof item._ts === 'number' &&
+    now - item._ts > MAX_QUEUED_EVENT_AGE_MS
+  ) {
+    continue;
+  }
+  const result = executeMethod(methodName, ...args);
+  if (result && typeof (result as Promise<unknown>).catch === 'function') {
+    (result as Promise<unknown>).catch(() => {});
+  }
 }
