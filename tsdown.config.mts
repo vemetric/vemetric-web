@@ -3,7 +3,7 @@ import { defineConfig, type UserConfig } from 'tsdown';
 const baseConfig: UserConfig = {
   format: ['cjs', 'esm'],
   platform: 'browser',
-  target: 'es2018',
+  target: 'es2020',
   dts: { sourcemap: false },
   sourcemap: false,
   minify: true,

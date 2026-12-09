@@ -40,77 +40,29 @@ function getUserDisplayName() {
   return sessionStorage.getItem(KEY_DISPLAY_NAME) || undefined;
 }
 
-function normalizeBaseUrl(baseUrl?: string): string | undefined {
-  if (!baseUrl) {
-    return undefined;
-  }
+const LOCALHOST_REGEX = /^(localhost|127\.0\.0\.1|\[?::1\]?)(:|$)/;
 
-  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+function normalizeBaseUrl(baseUrl?: string): string | undefined {
+  const trimmed = baseUrl?.trim().replace(/\/+$/, '');
   if (!trimmed) {
     return undefined;
   }
 
   try {
-    const parsed = new URL(trimmed);
-    if (parsed.origin === 'null') {
-      console.warn(`Vemetric: Invalid baseUrl "${baseUrl}". Ignoring.`);
-      return undefined;
-    }
-
-    const normalizedPathname = parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.origin}${normalizedPathname}`;
-  } catch {
-    console.warn(`Vemetric: Invalid baseUrl "${baseUrl}". Ignoring.`);
-    return undefined;
-  }
-}
-
-function getWindowLocationParts() {
-  try {
-    const parsed = new URL(window.location.href);
-    return {
-      hostname: window.location.hostname ?? parsed.hostname,
-      protocol: window.location.protocol ?? parsed.protocol,
-    };
-  } catch {
-    return {
-      hostname: window.location.hostname ?? '',
-      protocol: window.location.protocol ?? '',
-    };
-  }
-}
-
-function getWindowOrigin(): string {
-  try {
-    const parsed = new URL(window.location.href);
-    if (parsed.origin && parsed.origin !== 'null') {
-      return parsed.origin;
+    const { origin, pathname } = new URL(trimmed);
+    if (origin !== 'null') {
+      return `${origin}${pathname.replace(/\/+$/, '')}`;
     }
   } catch {
-    // Fall back to window.location
+    // Fall through to warning
   }
 
-  if (window.location.origin && window.location.origin !== 'null') {
-    return window.location.origin;
-  }
-
-  return window.location.href;
+  console.warn(`Vemetric: Invalid baseUrl "${baseUrl}". Ignoring.`);
+  return undefined;
 }
 
-function resolveWithBase(baseUrl: string, path: string): string {
-  if (ABSOLUTE_URL_REGEX.test(path)) {
-    return new URL(path).toString();
-  }
-
-  if (path === '' || path === '/') {
-    return new URL(`${baseUrl}/`).toString();
-  }
-
-  if (path.startsWith('/') || path.startsWith('?') || path.startsWith('#')) {
-    return new URL(`${baseUrl}${path}`).toString();
-  }
-
-  return new URL(`${baseUrl}/${path}`).toString();
+function joinBase(baseUrl: string, path: string): string {
+  return new URL(`${baseUrl}${!path || path === '/' ? '/' : /^[/#?]/.test(path) ? path : `/${path}`}`).toString();
 }
 
 function getWindowUrl(baseUrl?: string): string {
@@ -119,14 +71,10 @@ function getWindowUrl(baseUrl?: string): string {
   }
 
   try {
-    const current = new URL(window.location.href);
-    const path =
-      current.protocol === 'file:'
-        ? `/${current.search}${current.hash}`
-        : `${current.pathname}${current.search}${current.hash}`;
-    return resolveWithBase(baseUrl, path);
+    const { protocol, pathname, search, hash } = new URL(window.location.href);
+    return joinBase(baseUrl, `${protocol === 'file:' ? '/' : pathname}${search}${hash}`);
   } catch {
-    return resolveWithBase(baseUrl, '/');
+    return joinBase(baseUrl, '/');
   }
 }
 
@@ -137,10 +85,11 @@ function resolvePathUrl(path: string, baseUrl?: string): string {
     }
 
     if (baseUrl) {
-      return resolveWithBase(baseUrl, path);
+      return joinBase(baseUrl, path);
     }
 
-    return new URL(path, getWindowOrigin()).toString();
+    const origin = window.location.origin;
+    return new URL(path, origin && origin !== 'null' ? origin : window.location.href).toString();
   } catch {
     console.warn(`Vemetric: Invalid path "${path}". Falling back to current URL.`);
     return getWindowUrl(baseUrl);
@@ -171,14 +120,7 @@ function applyUrlMasking(url: string, maskPaths: string[] = []): string {
 }
 
 function isLocalhost() {
-  const { hostname } = getWindowLocationParts();
-  return (
-    hostname === 'localhost' ||
-    hostname === '127.0.0.1' ||
-    hostname === '[::1]' ||
-    hostname === '::1' ||
-    hostname.startsWith('localhost:')
-  );
+  return LOCALHOST_REGEX.test(window.location.hostname || '');
 }
 
 function isLocalhostBlocked(options: Options) {
@@ -215,58 +157,38 @@ function getBaseHeaders(options: Options) {
   };
 }
 
-function normalizeReferrer(
-  referrer: string | undefined,
-  currentUrl: string,
-  baseUrl?: string,
-  maskPaths?: string[],
-): string | undefined {
+function getBasicEventHeaders(currentUrl: string, { baseUrl, maskPaths }: Options) {
+  let referrer = document.referrer || undefined;
   if (!referrer || referrer === window.location.href || referrer === currentUrl) {
-    return undefined;
+    return { 'v-referrer': undefined };
   }
 
-  let normalized = referrer;
   if (baseUrl) {
     try {
-      const referrerUrl = new URL(referrer);
-      const windowUrl = new URL(window.location.href);
-
-      if (referrerUrl.protocol === 'file:' && windowUrl.protocol === 'file:') {
-        return undefined;
+      const ref = new URL(referrer);
+      const loc = new URL(window.location.href);
+      if (ref.protocol === 'file:' && loc.protocol === 'file:') {
+        return { 'v-referrer': undefined };
       }
 
-      const isSameOrigin =
-        referrerUrl.origin !== 'null'
-          ? referrerUrl.origin === windowUrl.origin
-          : referrerUrl.protocol === windowUrl.protocol &&
-            referrerUrl.host !== '' &&
-            referrerUrl.host === windowUrl.host;
+      const sameOrigin =
+        ref.origin !== 'null'
+          ? ref.origin === loc.origin
+          : ref.protocol === loc.protocol && Boolean(ref.host) && ref.host === loc.host;
 
-      if (isSameOrigin) {
-        normalized = applyUrlMasking(
-          resolveWithBase(baseUrl, `${referrerUrl.pathname}${referrerUrl.search}${referrerUrl.hash}`),
-          maskPaths,
-        );
+      if (sameOrigin) {
+        referrer = applyUrlMasking(joinBase(baseUrl, `${ref.pathname}${ref.search}${ref.hash}`), maskPaths);
       }
     } catch {
       // Leave unparseable referrer unchanged
     }
   }
 
-  const maskedCurrentUrl = applyUrlMasking(currentUrl, maskPaths);
-  if (normalized === currentUrl || normalized === maskedCurrentUrl) {
-    return undefined;
+  if (referrer === currentUrl || referrer === applyUrlMasking(currentUrl, maskPaths)) {
+    referrer = undefined;
   }
 
-  return normalized;
-}
-
-function getBasicEventHeaders(currentUrl: string, options: Options) {
-  const referrer = normalizeReferrer(document.referrer || undefined, currentUrl, options.baseUrl, options.maskPaths);
-
-  return {
-    'v-referrer': referrer,
-  };
+  return { 'v-referrer': referrer };
 }
 
 function isPageHidden() {
@@ -375,8 +297,7 @@ export class Vemetric implements IVemetric {
       return true;
     }
 
-    const { protocol } = getWindowLocationParts();
-    if (!this.options.baseUrl && protocol === 'file:') {
+    if (!this.options.baseUrl && window.location.protocol === 'file:') {
       return true;
     }
 
@@ -414,6 +335,8 @@ export class Vemetric implements IVemetric {
         req.setRequestHeader(key, value);
       });
 
+      const fail = (err: unknown) => (isOffline() ? resolve(undefined) : reject(err));
+
       req.onload = function () {
         if (req.status >= 200 && req.status < 300) {
           resolve(req.response);
@@ -424,26 +347,12 @@ export class Vemetric implements IVemetric {
           });
         }
       };
-      req.onerror = function () {
-        if (isOffline()) {
-          resolve(undefined);
-          return;
-        }
-
-        reject({
-          status: req.status,
-          statusText: req.statusText,
-        });
-      };
+      req.onerror = () => fail({ status: req.status, statusText: req.statusText });
 
       try {
         req.send(payload ? JSON.stringify(payload) : undefined);
       } catch (err) {
-        if (isOffline()) {
-          resolve(undefined);
-          return;
-        }
-        reject(err);
+        fail(err);
       }
     });
   }

@@ -158,9 +158,6 @@ describe('CDN loader offline resilience and queue bounding', () => {
     expect(scriptsInHead).toHaveLength(1);
     expect(scriptsInHead[0].id).toBe('vmtrc-scr');
     expect(scriptsInHead[0].src).toBe('https://cdn.vemetric.com/main.js');
-    expect(scriptsInHead[0].dataset.baseUrl).toBe('https://app.reelkit.so');
-    expect(scriptsInHead[0].dataset.appName).toBe('Reelkit');
-    expect(scriptsInHead[0].dataset.appVersion).toBe('1.2.0');
   });
 
   it('removes failed script on onerror and retries on next online event when offline', async () => {
@@ -289,6 +286,8 @@ describe('CDN loader offline resilience and queue bounding', () => {
     const scriptEl = document.createElement('script') as unknown as MockScriptElement;
     scriptEl.dataset.token = 'test-token';
     scriptEl.dataset.baseUrl = 'https://app.reelkit.so';
+    scriptEl.dataset.appName = 'Reelkit';
+    scriptEl.dataset.appVersion = '1.2.0';
     scriptEl.dataset.trackPageViews = 'false';
     Object.defineProperty(document, 'currentScript', {
       configurable: true,
@@ -301,6 +300,8 @@ describe('CDN loader offline resilience and queue bounding', () => {
       expect.objectContaining({
         token: 'test-token',
         baseUrl: 'https://app.reelkit.so',
+        appName: 'Reelkit',
+        appVersion: '1.2.0',
         trackPageViews: false,
       }),
     );

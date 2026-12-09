@@ -2,7 +2,6 @@ import { Vemetric, type Options } from './client';
 import type { VemetricMethod, QueueItem } from './types';
 
 const MAX_QUEUED_EVENT_AGE_MS = 5 * 60 * 1000;
-const STALE_SENSITIVE_METHODS = new Set<VemetricMethod>(['trackEvent', 'trackPageView', 'trackPageLeave']);
 
 const vemetric = new Vemetric();
 
@@ -16,59 +15,30 @@ const executeMethod = (methodName: VemetricMethod, ...args: unknown[]) => {
 
 const scriptElement = document.currentScript as HTMLScriptElement;
 const options: Options = window.vmtrcOptions || { token: '' };
-if (scriptElement) {
-  const token = scriptElement.getAttribute('data-token');
-  if (token) {
-    options.token = token;
+if (scriptElement?.dataset) {
+  const { dataset } = scriptElement;
+
+  for (const key of ['token', 'host', 'baseUrl', 'appName', 'appVersion'] as const) {
+    if (dataset[key]) {
+      options[key] = dataset[key];
+    }
   }
 
-  const host = scriptElement.getAttribute('data-host');
-  if (host) {
-    options.host = host;
+  for (const [key, defaultFalse] of [
+    ['allowCookies', true],
+    ['allowLocalhost', true],
+    ['trackPageViews', false],
+    ['trackOutboundLinks', false],
+    ['trackDataAttributes', false],
+  ] as const) {
+    if (dataset[key]) {
+      options[key] = defaultFalse ? dataset[key] === 'true' : dataset[key] !== 'false';
+    }
   }
 
-  const baseUrl = scriptElement.getAttribute('data-base-url');
-  if (baseUrl) {
-    options.baseUrl = baseUrl;
-  }
-
-  const appName = scriptElement.getAttribute('data-app-name');
-  if (appName) {
-    options.appName = appName;
-  }
-
-  const appVersion = scriptElement.getAttribute('data-app-version');
-  if (appVersion) {
-    options.appVersion = appVersion;
-  }
-
-  const allowCookies = scriptElement.getAttribute('data-allow-cookies');
-  if (allowCookies) {
-    options.allowCookies = allowCookies === 'true';
-  }
-
-  const allowLocalhost = scriptElement.getAttribute('data-allow-localhost');
-  if (allowLocalhost) {
-    options.allowLocalhost = allowLocalhost === 'true';
-  }
-
-  const trackPageViews = scriptElement.getAttribute('data-track-page-views');
-  if (trackPageViews) {
-    options.trackPageViews = trackPageViews !== 'false';
-  }
-  const trackOutboundLinks = scriptElement.getAttribute('data-track-outbound-links');
-  if (trackOutboundLinks) {
-    options.trackOutboundLinks = trackOutboundLinks !== 'false';
-  }
-  const trackDataAttributes = scriptElement.getAttribute('data-track-data-attributes');
-  if (trackDataAttributes) {
-    options.trackDataAttributes = trackDataAttributes !== 'false';
-  }
-
-  const maskPaths = scriptElement.getAttribute('data-mask-paths');
-  if (maskPaths) {
+  if (dataset.maskPaths) {
     try {
-      options.maskPaths = JSON.parse(maskPaths);
+      options.maskPaths = JSON.parse(dataset.maskPaths);
     } catch (e) {
       console.warn('Failed to parse mask paths:', e);
     }
@@ -86,11 +56,7 @@ const now = Date.now();
 while (window.vmtrcq && window.vmtrcq.length > 0) {
   const item = window.vmtrcq.shift()!;
   const [methodName, ...args] = item;
-  if (
-    STALE_SENSITIVE_METHODS.has(methodName) &&
-    typeof item._ts === 'number' &&
-    now - item._ts > MAX_QUEUED_EVENT_AGE_MS
-  ) {
+  if (methodName.startsWith('track') && typeof item._ts === 'number' && now - item._ts > MAX_QUEUED_EVENT_AGE_MS) {
     if (methodName === 'trackPageView') {
       vemetric.setVirtualPath(args[0] as string | undefined);
     }

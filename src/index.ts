@@ -6,7 +6,6 @@ import type {
   QueuedItem,
   QueueItem,
   UpdateUserProps,
-  VemetricMethod,
 } from './types';
 import { getUserIdentifier } from './util';
 
@@ -17,29 +16,25 @@ const MAX_RETRY_ATTEMPTS = 5;
 const INITIAL_RETRY_DELAY_MS = 2_000;
 const MAX_RETRY_DELAY_MS = 30_000;
 
-const STATE_METHODS = new Set<VemetricMethod>([
-  'identify',
-  'updateUser',
-  'resetUser',
-  'enableTrackPageViews',
-  'enableTrackOutboundLinks',
-  'enableTrackDataAttributes',
-]);
+let isInitialized = false;
+let retryCount = 0;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let onlineHandler: (() => void) | undefined;
 
-function isOffline() {
-  return typeof navigator !== 'undefined' && navigator.onLine === false;
-}
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+const hasScript = () => Boolean(document.getElementById('vmtrc-scr') || document.getElementById('vmtrc-scr-js'));
+const call = (...args: QueueItem) => window.vmtrc?.(...args);
 
 function enqueue(...args: QueueItem) {
-  window.vmtrcq = window.vmtrcq || [];
+  const queue = (window.vmtrcq = window.vmtrcq || []);
   const item: QueuedItem = Object.assign([...args] as QueueItem, { _ts: Date.now() });
 
-  if (window.vmtrcq.length >= MAX_QUEUE_SIZE) {
-    const evictIndex = window.vmtrcq.findIndex((queued) => !STATE_METHODS.has(queued[0]));
-    window.vmtrcq.splice(evictIndex !== -1 ? evictIndex : 0, 1);
+  if (queue.length >= MAX_QUEUE_SIZE) {
+    const evictIndex = queue.findIndex((queued) => queued[0].startsWith('track'));
+    queue.splice(evictIndex !== -1 ? evictIndex : 0, 1);
   }
 
-  window.vmtrcq.push(item);
+  queue.push(item);
 }
 
 if (typeof window !== 'undefined') {
@@ -47,164 +42,139 @@ if (typeof window !== 'undefined') {
   window.vmtrc = window.vmtrc || enqueue;
 }
 
-class Vemetric implements IVemetric {
-  private isInitialized = false;
-  private retryCount = 0;
-  private retryTimer?: ReturnType<typeof setTimeout>;
-  private onlineHandler?: () => void;
+function clearRetryState() {
+  if (retryTimer !== undefined) {
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+  }
+  if (onlineHandler) {
+    window.removeEventListener?.('online', onlineHandler);
+    onlineHandler = undefined;
+  }
+  retryCount = 0;
+}
 
-  private clearRetryState() {
-    if (this.retryTimer !== undefined) {
-      clearTimeout(this.retryTimer);
-      this.retryTimer = undefined;
-    }
-    if (this.onlineHandler) {
-      window.removeEventListener?.('online', this.onlineHandler);
-      this.onlineHandler = undefined;
-    }
-    this.retryCount = 0;
+function waitForOnline(options: Options) {
+  if (onlineHandler) {
+    return;
   }
 
-  private waitForOnline(options: Options) {
-    if (this.onlineHandler) {
-      return;
-    }
+  onlineHandler = () => {
+    clearRetryState();
+    loadScript(options);
+  };
+  window.addEventListener?.('online', onlineHandler);
+}
 
-    const onOnline = () => {
-      this.clearRetryState();
-      this.loadScript(options);
-    };
+function createScriptElement(options: Options): HTMLScriptElement {
+  const script = document.createElement('script');
+  script.src = options.scriptUrl || 'https://cdn.vemetric.com/main.js';
+  script.defer = true;
+  script.id = 'vmtrc-scr';
 
-    this.onlineHandler = onOnline;
-    window.addEventListener?.('online', onOnline);
+  // TODO: can be removed at a later point:
+  const { dataset } = script;
+  dataset.token = options.token;
+  if (options.host) {
+    dataset.host = options.host;
+  }
+  if (typeof options.allowCookies === 'boolean') {
+    dataset.allowCookies = String(options.allowCookies);
+  }
+  if (typeof options.allowLocalhost === 'boolean') {
+    dataset.allowLocalhost = String(options.allowLocalhost);
+  }
+  if (typeof options.trackPageViews === 'boolean') {
+    dataset.trackPageViews = String(options.trackPageViews);
+  }
+  if (typeof options.trackOutboundLinks === 'boolean') {
+    dataset.trackOutboundLinks = String(options.trackOutboundLinks);
+  }
+  if (typeof options.trackDataAttributes === 'boolean') {
+    dataset.trackDataAttributes = String(options.trackDataAttributes);
+  }
+  if (typeof options.maskPaths !== 'undefined') {
+    dataset.maskPaths = JSON.stringify(options.maskPaths);
   }
 
-  private createScriptElement(options: Options): HTMLScriptElement {
-    const script = document.createElement('script');
-    script.src = options.scriptUrl || 'https://cdn.vemetric.com/main.js';
-    script.defer = true;
-    script.id = 'vmtrc-scr';
+  return script;
+}
 
-    // TODO: can be removed at a later point:
-    script.dataset.token = options.token;
-    if (options.host) {
-      script.dataset.host = options.host;
-    }
-    if (options.baseUrl) {
-      script.dataset.baseUrl = options.baseUrl;
-    }
-    if (options.appName) {
-      script.dataset.appName = options.appName;
-    }
-    if (options.appVersion) {
-      script.dataset.appVersion = options.appVersion;
-    }
-    if (typeof options.allowCookies === 'boolean') {
-      script.dataset.allowCookies = String(options.allowCookies);
-    }
-    if (typeof options.allowLocalhost === 'boolean') {
-      script.dataset.allowLocalhost = String(options.allowLocalhost);
-    }
-    if (typeof options.trackPageViews === 'boolean') {
-      script.dataset.trackPageViews = String(options.trackPageViews);
-    }
-    if (typeof options.trackOutboundLinks === 'boolean') {
-      script.dataset.trackOutboundLinks = String(options.trackOutboundLinks);
-    }
-    if (typeof options.trackDataAttributes === 'boolean') {
-      script.dataset.trackDataAttributes = String(options.trackDataAttributes);
-    }
-    if (typeof options.maskPaths !== 'undefined') {
-      script.dataset.maskPaths = JSON.stringify(options.maskPaths);
-    }
-
-    return script;
+function loadScript(options: Options) {
+  if (hasScript()) {
+    return;
   }
 
-  private loadScript(options: Options) {
-    if (document.getElementById('vmtrc-scr') || document.getElementById('vmtrc-scr-js')) {
-      return;
-    }
+  if (isOffline()) {
+    waitForOnline(options);
+    return;
+  }
+
+  const script = createScriptElement(options);
+  script.onload = clearRetryState;
+  script.onerror = () => {
+    script.parentNode?.removeChild(script);
+    waitForOnline(options);
 
     if (isOffline()) {
-      this.waitForOnline(options);
+      retryCount = 0;
       return;
     }
 
-    const script = this.createScriptElement(options);
-    script.onload = () => {
-      this.clearRetryState();
-    };
-    script.onerror = () => {
-      script.parentNode?.removeChild(script);
-      this.waitForOnline(options);
+    if (retryCount < MAX_RETRY_ATTEMPTS) {
+      const delay = Math.min(INITIAL_RETRY_DELAY_MS * 2 ** retryCount++, MAX_RETRY_DELAY_MS);
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        loadScript(options);
+      }, delay);
+    }
+  };
 
-      if (isOffline()) {
-        this.retryCount = 0;
-        return;
-      }
+  (document.head || document.getElementsByTagName('head')[0]).appendChild(script);
+}
 
-      if (this.retryCount < MAX_RETRY_ATTEMPTS) {
-        const delay = Math.min(INITIAL_RETRY_DELAY_MS * 2 ** this.retryCount, MAX_RETRY_DELAY_MS);
-        this.retryCount += 1;
-        this.retryTimer = setTimeout(() => {
-          this.retryTimer = undefined;
-          this.loadScript(options);
-        }, delay);
-      }
-    };
-
-    const head = document.head || document.getElementsByTagName('head')[0];
-    head.appendChild(script);
-  }
-
+const vemetric: IVemetric = {
   init(options: Options): boolean {
-    if (this.isInitialized || document.getElementById('vmtrc-scr') || document.getElementById('vmtrc-scr-js')) {
+    if (isInitialized || hasScript()) {
       return false;
     }
 
-    this.isInitialized = true;
+    isInitialized = true;
     window.vmtrcOptions = { sdk: 'web', ...options };
-    this.loadScript(options);
+    loadScript(options);
 
     return true;
-  }
+  },
   async trackPageView(path?: string): Promise<void> {
-    if (path !== undefined) {
-      await window.vmtrc?.('trackPageView', path);
-    } else {
-      await window.vmtrc?.('trackPageView');
-    }
-  }
+    await (path !== undefined ? call('trackPageView', path) : call('trackPageView'));
+  },
   trackPageLeave(): void {
-    window.vmtrc?.('trackPageLeave');
-  }
+    call('trackPageLeave');
+  },
   async trackEvent(eventName: string, props: EventProps = {}): Promise<void> {
-    await window.vmtrc?.('trackEvent', eventName, props);
-  }
+    await call('trackEvent', eventName, props);
+  },
   getUserIdentifier() {
     return getUserIdentifier();
-  }
+  },
   async identify(props: IdentifyProps): Promise<void> {
-    await window.vmtrc?.('identify', props);
-  }
+    await call('identify', props);
+  },
   async updateUser(data: UpdateUserProps): Promise<void> {
-    await window.vmtrc?.('updateUser', data);
-  }
+    await call('updateUser', data);
+  },
   async resetUser(): Promise<void> {
-    await window.vmtrc?.('resetUser');
-  }
+    await call('resetUser');
+  },
   enableTrackPageViews(): void {
-    window.vmtrc?.('enableTrackPageViews');
-  }
+    call('enableTrackPageViews');
+  },
   enableTrackOutboundLinks(): void {
-    window.vmtrc?.('enableTrackOutboundLinks');
-  }
+    call('enableTrackOutboundLinks');
+  },
   enableTrackDataAttributes(): void {
-    window.vmtrc?.('enableTrackDataAttributes');
-  }
-}
-
-const vemetric = new Vemetric();
+    call('enableTrackDataAttributes');
+  },
+};
 
 export { vemetric, type Options };
