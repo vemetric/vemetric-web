@@ -26,6 +26,7 @@ const KEY_CONTEXT_ID = '_vmCtx';
 
 // Avoid duplicate /l beacons when visibilitychange and pagehide fire back-to-back.
 const MIN_PAGE_LEAVE_GAP_MS = 1_000;
+const ABSOLUTE_URL_REGEX = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//;
 
 function getContextId() {
   if (!sessionStorage.getItem(KEY_CONTEXT_ID)) {
@@ -39,47 +40,95 @@ function getUserDisplayName() {
   return sessionStorage.getItem(KEY_DISPLAY_NAME) || undefined;
 }
 
+const LOCALHOST_REGEX = /^(localhost|127\.0\.0\.1|\[?::1\]?)(:|$)/;
+
+function normalizeBaseUrl(baseUrl?: string): string | undefined {
+  const trimmed = baseUrl?.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    return undefined;
+  }
+
+  try {
+    const { origin, pathname } = new URL(trimmed);
+    if (origin !== 'null') {
+      return `${origin}${pathname.replace(/\/+$/, '')}`;
+    }
+  } catch {
+    // Fall through to warning
+  }
+
+  console.warn(`Vemetric: Invalid baseUrl "${baseUrl}". Ignoring.`);
+  return undefined;
+}
+
+function joinBase(baseUrl: string, path: string): string {
+  return new URL(`${baseUrl}${!path || path === '/' ? '/' : /^[/#?]/.test(path) ? path : `/${path}`}`).toString();
+}
+
+function getWindowUrl(baseUrl?: string): string {
+  if (!baseUrl) {
+    return window.location.href;
+  }
+
+  try {
+    const { protocol, pathname, search, hash } = new URL(window.location.href);
+    return joinBase(baseUrl, `${protocol === 'file:' ? '/' : pathname}${search}${hash}`);
+  } catch {
+    return joinBase(baseUrl, '/');
+  }
+}
+
+function resolvePathUrl(path: string, baseUrl?: string): string {
+  try {
+    if (ABSOLUTE_URL_REGEX.test(path)) {
+      return new URL(path).toString();
+    }
+
+    if (baseUrl) {
+      return joinBase(baseUrl, path);
+    }
+
+    const origin = window.location.origin;
+    return new URL(path, origin && origin !== 'null' ? origin : window.location.href).toString();
+  } catch {
+    console.warn(`Vemetric: Invalid path "${path}". Falling back to current URL.`);
+    return getWindowUrl(baseUrl);
+  }
+}
+
 function applyUrlMasking(url: string, maskPaths: string[] = []): string {
   if (maskPaths.length === 0) {
     return url;
   }
 
-  const urlObj = new URL(url);
-  const pathname = urlObj.pathname;
+  try {
+    const urlObj = new URL(url);
+    const pathname = urlObj.pathname;
 
-  const regexMaskPaths = maskPaths.map((url) => new RegExp(`^${url.replace(/\*/g, '[^/]+')}$`));
-  for (let i = 0; i < regexMaskPaths.length; i++) {
-    if (regexMaskPaths[i].test(pathname)) {
-      urlObj.pathname = maskPaths[i];
-      return urlObj.toString();
+    const regexMaskPaths = maskPaths.map((pattern) => new RegExp(`^${pattern.replace(/\*/g, '[^/]+')}$`));
+    for (let i = 0; i < regexMaskPaths.length; i++) {
+      if (regexMaskPaths[i].test(pathname)) {
+        urlObj.pathname = maskPaths[i];
+        return urlObj.toString();
+      }
     }
+  } catch {
+    // Keep original URL if it cannot be parsed
   }
+
   return url;
 }
 
-function getCurrentUrl() {
-  return window.location.href;
-}
-
 function isLocalhost() {
-  const hostname = window.location.hostname;
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname.startsWith('localhost:');
+  return LOCALHOST_REGEX.test(window.location.hostname || '');
 }
 
 function isLocalhostBlocked(options: Options) {
   return isLocalhost() && !options.allowLocalhost;
 }
 
-function getBasicEventData(options?: Options) {
-  const url = getCurrentUrl();
-  const maskedUrl = applyUrlMasking(url, options?.maskPaths);
-
-  return {
-    url: maskedUrl,
-    contextId: getContextId(),
-    identifier: getUserIdentifier(),
-    displayName: getUserDisplayName(),
-  };
+function isOffline() {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
 function getBaseHeaders(options: Options) {
@@ -103,18 +152,43 @@ function getBaseHeaders(options: Options) {
     'V-Host': hostHeader,
     'V-SDK': options.sdk,
     'V-SDK-Version': options.sdkVersion,
+    'V-App-Name': options.appName?.trim() || undefined,
+    'V-App-Version': options.appVersion?.trim() || undefined,
   };
 }
 
-function getBasicEventHeaders() {
+function getBasicEventHeaders(currentUrl: string, { baseUrl, maskPaths }: Options) {
   let referrer = document.referrer || undefined;
-  if (referrer === getCurrentUrl()) {
+  if (!referrer || referrer === window.location.href || referrer === currentUrl) {
+    return { 'v-referrer': undefined };
+  }
+
+  if (baseUrl) {
+    try {
+      const ref = new URL(referrer);
+      const loc = new URL(window.location.href);
+      if (ref.protocol === 'file:' && loc.protocol === 'file:') {
+        return { 'v-referrer': undefined };
+      }
+
+      const sameOrigin =
+        ref.origin !== 'null'
+          ? ref.origin === loc.origin
+          : ref.protocol === loc.protocol && Boolean(ref.host) && ref.host === loc.host;
+
+      if (sameOrigin) {
+        referrer = applyUrlMasking(joinBase(baseUrl, `${ref.pathname}${ref.search}${ref.hash}`), maskPaths);
+      }
+    } catch {
+      // Leave unparseable referrer unchanged
+    }
+  }
+
+  if (referrer === currentUrl || referrer === applyUrlMasking(currentUrl, maskPaths)) {
     referrer = undefined;
   }
 
-  return {
-    'v-referrer': referrer || undefined,
-  };
+  return { 'v-referrer': referrer };
 }
 
 function isPageHidden() {
@@ -126,6 +200,7 @@ export class Vemetric implements IVemetric {
   private isInitialized = false;
   private isIdentifying = false;
   private lastViewedPage?: string;
+  private currentVirtualUrl?: string;
   private needsPageLeave = false;
   private lastSignalAt = 0;
 
@@ -139,9 +214,17 @@ export class Vemetric implements IVemetric {
       return false;
     }
 
-    this.options = { ...DEFAULT_OPTIONS, ...options };
-    this.options.maskPaths?.sort((a, b) => b.length - a.length);
+    const baseUrl = normalizeBaseUrl(options.baseUrl);
+    const allowLocalhost = options.allowLocalhost ?? Boolean(baseUrl);
+    this.options = {
+      ...DEFAULT_OPTIONS,
+      ...options,
+      baseUrl,
+      allowLocalhost,
+      maskPaths: options.maskPaths ? [...options.maskPaths].sort((a, b) => b.length - a.length) : [],
+    };
     this.isInitialized = true;
+    this.currentVirtualUrl = undefined;
     this.needsPageLeave = false;
     this.lastSignalAt = 0;
 
@@ -157,7 +240,7 @@ export class Vemetric implements IVemetric {
       this.needsPageLeave = false;
       if (now - this.lastSignalAt >= MIN_PAGE_LEAVE_GAP_MS) {
         this.lastSignalAt = now;
-        this.sendBeacon('/l', getBasicEventData(this.options));
+        this.sendBeacon('/l', this.getBasicEventData());
       }
     };
     document.addEventListener('visibilitychange', () => {
@@ -170,7 +253,7 @@ export class Vemetric implements IVemetric {
     window.addEventListener('pagehide', onLeave);
 
     if (this.options.trackPageViews) {
-      this.trackPageView();
+      void this.trackPageView().catch(() => {});
       this.enableTrackPageViews();
     }
     if (this.options.trackOutboundLinks) {
@@ -189,8 +272,32 @@ export class Vemetric implements IVemetric {
     }
   }
 
+  private getCurrentUrl() {
+    if (this.currentVirtualUrl) {
+      return this.currentVirtualUrl;
+    }
+
+    return getWindowUrl(this.options.baseUrl);
+  }
+
+  private getBasicEventData() {
+    const url = this.getCurrentUrl();
+    const maskedUrl = applyUrlMasking(url, this.options.maskPaths);
+
+    return {
+      url: maskedUrl,
+      contextId: getContextId(),
+      identifier: getUserIdentifier(),
+      displayName: getUserDisplayName(),
+    };
+  }
+
   private ignoreRequest() {
-    if (isLocalhostBlocked(this.options) || window.location.protocol === 'file:') {
+    if (isLocalhostBlocked(this.options)) {
+      return true;
+    }
+
+    if (!this.options.baseUrl && window.location.protocol === 'file:') {
       return true;
     }
 
@@ -208,7 +315,7 @@ export class Vemetric implements IVemetric {
     payload?: Record<string, unknown>,
     _headers?: Record<string, string | undefined>,
   ) {
-    if (this.ignoreRequest()) {
+    if (this.ignoreRequest() || isOffline()) {
       return;
     }
 
@@ -228,6 +335,8 @@ export class Vemetric implements IVemetric {
         req.setRequestHeader(key, value);
       });
 
+      const fail = (err: unknown) => (isOffline() ? resolve(undefined) : reject(err));
+
       req.onload = function () {
         if (req.status >= 200 && req.status < 300) {
           resolve(req.response);
@@ -238,34 +347,48 @@ export class Vemetric implements IVemetric {
           });
         }
       };
-      req.onerror = function () {
-        reject({
-          status: req.status,
-          statusText: req.statusText,
-        });
-      };
+      req.onerror = () => fail({ status: req.status, statusText: req.statusText });
 
-      req.send(payload ? JSON.stringify(payload) : undefined);
+      try {
+        req.send(payload ? JSON.stringify(payload) : undefined);
+      } catch (err) {
+        fail(err);
+      }
     });
   }
 
   private sendBeacon(path: string, payload?: Record<string, unknown>, _headers?: Record<string, string | undefined>) {
-    if (this.ignoreRequest()) {
+    if (this.ignoreRequest() || isOffline() || typeof navigator.sendBeacon !== 'function') {
       return;
     }
 
-    const body = JSON.stringify({ ...payload, ...getBaseHeaders(this.options), ..._headers });
-    navigator.sendBeacon(`${this.options.host}${path}`, body);
+    try {
+      const body = JSON.stringify({ ...payload, ...getBaseHeaders(this.options), ..._headers });
+      navigator.sendBeacon(`${this.options.host}${path}`, body);
+    } catch {
+      // Ignore beacon failures in offline or restricted webview contexts
+    }
   }
 
-  async trackPageView() {
-    this.checkInitialized();
-
-    const currentUrl = getCurrentUrl();
-    if (this.lastViewedPage === currentUrl) {
+  setVirtualPath(path?: string) {
+    if (!this.isInitialized) {
       return;
     }
-    this.lastViewedPage = currentUrl;
+
+    this.currentVirtualUrl = path !== undefined ? resolvePathUrl(path, this.options.baseUrl) : undefined;
+  }
+
+  async trackPageView(path?: string) {
+    this.checkInitialized();
+
+    const resolvedUrl =
+      path !== undefined ? resolvePathUrl(path, this.options.baseUrl) : getWindowUrl(this.options.baseUrl);
+    this.currentVirtualUrl = path !== undefined ? resolvedUrl : undefined;
+
+    if (this.lastViewedPage === resolvedUrl) {
+      return;
+    }
+    this.lastViewedPage = resolvedUrl;
 
     await this.trackEvent('$$pageView');
   }
@@ -274,7 +397,7 @@ export class Vemetric implements IVemetric {
     this.checkInitialized();
     this.needsPageLeave = false;
     this.lastSignalAt = Date.now();
-    this.sendBeacon('/l', getBasicEventData(this.options));
+    this.sendBeacon('/l', this.getBasicEventData());
   }
 
   async trackEvent(eventName: string, props: EventProps = {}) {
@@ -284,7 +407,7 @@ export class Vemetric implements IVemetric {
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const payload: any = {
-      ...getBasicEventData(this.options),
+      ...this.getBasicEventData(),
       name: eventName,
     };
     if (eventData && Object.keys(eventData).length > 0) {
@@ -294,7 +417,7 @@ export class Vemetric implements IVemetric {
       payload.userData = userData;
     }
 
-    if (!this.ignoreRequest()) {
+    if (!this.ignoreRequest() && !isOffline()) {
       this.needsPageLeave = !isPageHidden();
       this.lastSignalAt = Date.now();
     }
@@ -302,7 +425,7 @@ export class Vemetric implements IVemetric {
     if (beacon) {
       this.sendBeacon('/e', payload);
     } else {
-      const headers = getBasicEventHeaders();
+      const headers = getBasicEventHeaders(this.getCurrentUrl(), this.options);
       await this.sendRequest('/e', payload, headers);
     }
   }
@@ -375,7 +498,9 @@ export class Vemetric implements IVemetric {
   }
 
   enableTrackPageViews() {
-    const pageView = () => this.trackPageView();
+    const pageView = () => {
+      void this.trackPageView().catch(() => {});
+    };
 
     const originalReplaceState = window.history.replaceState;
     if (originalReplaceState) {
@@ -410,9 +535,20 @@ export class Vemetric implements IVemetric {
         return;
       }
 
-      const url = new URL(href, getCurrentUrl());
-      if (url.origin !== window.location.origin) {
-        this.trackEvent('$$outboundLink', { eventData: { href }, beacon: true });
+      try {
+        const currentUrl = this.getCurrentUrl();
+        const url = new URL(href, currentUrl);
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+          return;
+        }
+
+        const currentOrigin = new URL(currentUrl).origin;
+        const locationOrigin = window.location.origin;
+        if (url.origin !== currentOrigin && (locationOrigin === 'null' || url.origin !== locationOrigin)) {
+          void this.trackEvent('$$outboundLink', { eventData: { href }, beacon: true }).catch(() => {});
+        }
+      } catch {
+        // Ignore invalid or unresolvable hrefs
       }
     });
   }
@@ -447,7 +583,7 @@ export class Vemetric implements IVemetric {
         }
       }
 
-      this.trackEvent(eventName, { eventData: customData });
+      void this.trackEvent(eventName, { eventData: customData }).catch(() => {});
     });
   }
 }
