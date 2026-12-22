@@ -3,6 +3,9 @@ import { vemetric } from './index';
 export type Options = {
   token: string;
   host?: string;
+  baseUrl?: string;
+  appName?: string;
+  appVersion?: string;
   trackPageViews?: boolean;
   trackOutboundLinks?: boolean;
   trackDataAttributes?: boolean;
@@ -40,7 +43,7 @@ export type EventProps = {
 
 export interface IVemetric {
   init(options: Options): boolean;
-  trackPageView(): Promise<void>;
+  trackPageView(path?: string): Promise<void>;
   trackPageLeave(): void;
   trackEvent(eventName: string, props?: EventProps): Promise<void>;
   getUserIdentifier(): string | undefined;
@@ -56,11 +59,12 @@ export type VemetricMethod = keyof IVemetric;
 export type QueueItem = {
   [K in VemetricMethod]: [K, ...Parameters<IVemetric[K]>];
 }[VemetricMethod];
+export type QueuedItem = QueueItem & { _ts?: number };
 
 declare global {
   interface Window {
     vmtrcOptions?: Options;
-    vmtrcq?: QueueItem[];
+    vmtrcq?: QueuedItem[];
     vmtrc?: (...args: QueueItem) => void;
     Vemetric?: typeof vemetric;
   }
