@@ -50,9 +50,24 @@ if (scriptElement) {
   const maskPaths = scriptElement.getAttribute('data-mask-paths');
   if (maskPaths) {
     try {
-      options.maskPaths = JSON.parse(maskPaths);
+      const parsed = JSON.parse(maskPaths);
+      if (Array.isArray(parsed)) {
+        options.maskPaths = parsed;
+      }
     } catch (e) {
       console.warn('Failed to parse mask paths:', e);
+    }
+  }
+
+  const maskQueryParams = scriptElement.getAttribute('data-mask-query-params');
+  if (maskQueryParams) {
+    try {
+      const parsed = JSON.parse(maskQueryParams);
+      if (Array.isArray(parsed)) {
+        options.maskQueryParams = parsed;
+      }
+    } catch (e) {
+      console.warn('Failed to parse mask query params:', e);
     }
   }
 }

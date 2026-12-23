@@ -54,6 +54,9 @@ class Vemetric implements IVemetric {
     if (typeof options.maskPaths !== 'undefined') {
       script.dataset.maskPaths = JSON.stringify(options.maskPaths);
     }
+    if (typeof options.maskQueryParams !== 'undefined') {
+      script.dataset.maskQueryParams = JSON.stringify(options.maskQueryParams);
+    }
 
     document.getElementsByTagName('head')[0].appendChild(script);
 
