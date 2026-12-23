@@ -225,138 +225,96 @@ describe('URL Masking', () => {
 describe('applyUrlMasking - query parameters', () => {
   describe('maskPaths with query patterns', () => {
     it('masks a specific query parameter value to * while preserving other params', () => {
-      const result = applyUrlMasking('https://example.com/reset-password?token=secret123&utm_source=email', [
-        '/reset-password?token=*',
-      ]);
-      expect(result).toBe('https://example.com/reset-password?token=*&utm_source=email');
+      expect(
+        applyUrlMasking('https://example.com/reset-password?token=secret123&utm_source=email', [
+          '/reset-password?token=*',
+        ]),
+      ).toBe('https://example.com/reset-password?token=*&utm_source=email');
     });
 
     it('masks multiple query parameters in a single pattern', () => {
-      const result = applyUrlMasking('https://example.com/verify-email?email=alice@example.com&code=987654&lang=en', [
-        '/verify-email?email=*&code=*',
-      ]);
-      expect(result).toBe('https://example.com/verify-email?email=*&code=*&lang=en');
+      expect(
+        applyUrlMasking('https://example.com/verify-email?email=alice@example.com&code=987654&lang=en', [
+          '/verify-email?email=*&code=*',
+        ]),
+      ).toBe('https://example.com/verify-email?email=*&code=*&lang=en');
     });
 
     it('does not add a query param when it is absent from the URL', () => {
-      const result = applyUrlMasking('https://example.com/reset-password', ['/reset-password?token=*']);
-      expect(result).toBe('https://example.com/reset-password');
-
-      const resultWithOtherParam = applyUrlMasking('https://example.com/reset-password?utm_source=email', [
-        '/reset-password?token=*',
-      ]);
-      expect(resultWithOtherParam).toBe('https://example.com/reset-password?utm_source=email');
+      expect(applyUrlMasking('https://example.com/reset-password', ['/reset-password?token=*'])).toBe(
+        'https://example.com/reset-password',
+      );
+      expect(applyUrlMasking('https://example.com/reset-password?utm_source=email', ['/reset-password?token=*'])).toBe(
+        'https://example.com/reset-password?utm_source=email',
+      );
     });
 
     it('strips a specific query parameter when listed without =', () => {
-      const result = applyUrlMasking('https://example.com/reset-password?token=secret123&utm_source=email', [
-        '/reset-password?token',
-      ]);
-      expect(result).toBe('https://example.com/reset-password?utm_source=email');
+      expect(
+        applyUrlMasking('https://example.com/reset-password?token=secret123&utm_source=email', [
+          '/reset-password?token',
+        ]),
+      ).toBe('https://example.com/reset-password?utm_source=email');
     });
 
     it('strips all query parameters with ?* while preserving hash', () => {
-      const result = applyUrlMasking(
-        'https://example.com/oauth/consent?sig=abc&client_id=xyz&redirect_uri=https%3A%2F%2Fapp.test#step-1',
-        ['/oauth/consent?*'],
+      expect(
+        applyUrlMasking(
+          'https://example.com/oauth/consent?sig=abc&client_id=xyz&redirect_uri=https%3A%2F%2Fapp.test#step-1',
+          ['/oauth/consent?*'],
+        ),
+      ).toBe('https://example.com/oauth/consent#step-1');
+      expect(applyUrlMasking('https://example.com/oauth/consent?my-secret-opaque-token', ['/oauth/consent?*'])).toBe(
+        'https://example.com/oauth/consent',
       );
-      expect(result).toBe('https://example.com/oauth/consent#step-1');
-    });
-
-    it('strips bare/valueless secrets in query strings with ?*', () => {
-      const result = applyUrlMasking('https://example.com/oauth/consent?my-secret-opaque-token', ['/oauth/consent?*']);
-      expect(result).toBe('https://example.com/oauth/consent');
-    });
-
-    it('masks all query parameter values with ?*=* while preserving keys and hash', () => {
-      const result = applyUrlMasking('https://example.com/oauth/consent?sig=abc&client_id=xyz#confirm', [
-        '/oauth/consent?*=*',
-      ]);
-      expect(result).toBe('https://example.com/oauth/consent?sig=*&client_id=*#confirm');
     });
 
     it('combines stripping and masking in a single pattern', () => {
-      const result = applyUrlMasking('https://example.com/oauth/consent?sig=abc&client_id=xyz&scope=read', [
-        '/oauth/consent?sig&client_id=*',
-      ]);
-      expect(result).toBe('https://example.com/oauth/consent?client_id=*&scope=read');
+      expect(
+        applyUrlMasking('https://example.com/oauth/consent?sig=abc&client_id=xyz&scope=read', [
+          '/oauth/consent?sig&client_id=*',
+        ]),
+      ).toBe('https://example.com/oauth/consent?client_id=*&scope=read');
     });
 
     it('masks both dynamic path segments and query parameters together', () => {
-      const result = applyUrlMasking('https://example.com/p/proj-42/settings?token=secret&tab=keys', [
-        '/p/*/settings?token=*',
-      ]);
-      expect(result).toBe('https://example.com/p/*/settings?token=*&tab=keys');
+      expect(
+        applyUrlMasking('https://example.com/p/proj-42/settings?token=secret&tab=keys', ['/p/*/settings?token=*']),
+      ).toBe('https://example.com/p/*/settings?token=*&tab=keys');
     });
 
     it('combines query rules from multiple maskPaths matching the same pathname', () => {
-      const result = applyUrlMasking('https://example.com/reset-password?token=abc&email=a@b.com&tab=1', [
-        '/reset-password?token=*',
-        '/reset-password?email=*',
-      ]);
-      expect(result).toBe('https://example.com/reset-password?token=*&email=*&tab=1');
+      expect(
+        applyUrlMasking('https://example.com/reset-password?token=abc&email=a@b.com&tab=1', [
+          '/reset-password?token=*',
+          '/reset-password?email=*',
+        ]),
+      ).toBe('https://example.com/reset-password?token=*&email=*&tab=1');
     });
 
-    it('keeps longest path pattern for pathname masking while still applying query rules from matching patterns', () => {
-      const result = applyUrlMasking('https://example.com/product/123/detail/abc?token=secret', [
-        '/product/*/*/abc?token=*',
-        '/product/*/detail/*',
-      ]);
-      expect(result).toBe('https://example.com/product/*/detail/*?token=*');
-    });
-
-    it('supports wildcard query parameter names', () => {
-      const result = applyUrlMasking(
-        'https://example.com/oauth/callback?access_token=aaa&refresh_token=bbb&state=xyz',
-        ['/oauth/callback?*_token=*'],
-      );
-      expect(result).toBe('https://example.com/oauth/callback?access_token=*&refresh_token=*&state=xyz');
-    });
-
-    it('matches query parameter names case-insensitively and collapses duplicates', () => {
-      const result = applyUrlMasking('https://example.com/reset-password?token=a&token=b&Token=c&tab=1', [
-        '/reset-password?token=*',
-      ]);
-      expect(result).toBe('https://example.com/reset-password?token=*&Token=*&tab=1');
-    });
-
-    it('handles empty and valueless query parameters', () => {
+    it('collapses duplicate query parameters and handles empty/valueless params', () => {
+      expect(
+        applyUrlMasking('https://example.com/reset-password?token=a&token=b&tab=1', ['/reset-password?token=*']),
+      ).toBe('https://example.com/reset-password?token=*&tab=1');
       expect(applyUrlMasking('https://example.com/reset-password?token=&tab=1', ['/reset-password?token=*'])).toBe(
         'https://example.com/reset-password?token=*&tab=1',
-      );
-      expect(applyUrlMasking('https://example.com/reset-password?token', ['/reset-password?token=*'])).toBe(
-        'https://example.com/reset-password?token=*',
       );
       expect(applyUrlMasking('https://example.com/reset-password?token', ['/reset-password?token'])).toBe(
         'https://example.com/reset-password',
       );
     });
 
-    it('matches trailing slashes on masked routes so tokens cannot bypass masking', () => {
-      const result = applyUrlMasking('https://example.com/reset-password/?token=secret', ['/reset-password?token=*']);
-      expect(result).toBe('https://example.com/reset-password?token=*');
-    });
-
-    it('escapes regex metacharacters in paths and query parameter keys', () => {
+    it('escapes regex metacharacters in paths', () => {
       expect(applyUrlMasking('https://example.com/v1X0/reset?token=secret', ['/v1.0/reset?token=*'])).toBe(
         'https://example.com/v1X0/reset?token=secret',
       );
       expect(applyUrlMasking('https://example.com/v1.0/reset?token=secret', ['/v1.0/reset?token=*'])).toBe(
         'https://example.com/v1.0/reset?token=*',
       );
-      expect(applyUrlMasking('https://example.com/search?filter[email]=a@b.com', ['/search?filter[email]=*'])).toBe(
-        'https://example.com/search?filter%5Bemail%5D=*',
-      );
     });
 
-    it('supports root path with query masking (/?token=*)', () => {
+    it('supports root path and query-only patterns across all paths', () => {
       expect(applyUrlMasking('https://example.com/?token=secret', ['/?token=*'])).toBe('https://example.com/?token=*');
-      expect(applyUrlMasking('https://example.com/other?token=secret', ['/?token=*'])).toBe(
-        'https://example.com/other?token=secret',
-      );
-    });
-
-    it('applies query-only maskPaths (?* or ?token=*) across all paths without altering pathname', () => {
       expect(applyUrlMasking('https://example.com/a/b/c?sig=1&client_id=2', ['?*'])).toBe('https://example.com/a/b/c');
       expect(applyUrlMasking('https://example.com/a/b/c?token=secret&tab=1', ['?token=*'])).toBe(
         'https://example.com/a/b/c?token=*&tab=1',
@@ -375,26 +333,8 @@ describe('applyUrlMasking - query parameters', () => {
       ).toBe('https://example.com/deep/nested/route?token=*&email=*&utm_source=google');
     });
 
-    it('supports wildcards and case-insensitive matching', () => {
-      expect(
-        applyUrlMasking(
-          'https://example.com/callback?access_token=111&ID_TOKEN=222&Sig=333&utm_medium=cpc',
-          [],
-          ['*_token', 'sig'],
-        ),
-      ).toBe('https://example.com/callback?access_token=*&ID_TOKEN=*&Sig=*&utm_medium=cpc');
-    });
-
-    it('masks all query parameter values when "*" is specified', () => {
-      expect(applyUrlMasking('https://example.com/page?a=1&b=2#top', [], ['*'])).toBe(
-        'https://example.com/page?a=*&b=*#top',
-      );
-    });
-
-    it('tolerates trailing "=*" in maskQueryParams entries', () => {
-      expect(applyUrlMasking('https://example.com/reset?token=secret&tab=1', [], ['token=*'])).toBe(
-        'https://example.com/reset?token=*&tab=1',
-      );
+    it('strips all query parameters when "*" is specified', () => {
+      expect(applyUrlMasking('https://example.com/page?a=1&b=2#top', [], ['*'])).toBe('https://example.com/page#top');
     });
 
     it('composes cleanly with maskPaths', () => {
@@ -409,10 +349,6 @@ describe('applyUrlMasking - query parameters', () => {
       expect(
         applyUrlMasking('https://example.com/oauth/consent?sig=abc&token=secret', ['/oauth/consent?*'], ['token']),
       ).toBe('https://example.com/oauth/consent');
-    });
-
-    it('returns the original URL unchanged for invalid URLs', () => {
-      expect(applyUrlMasking('not-a-valid-url', ['/reset?token=*'], ['token'])).toBe('not-a-valid-url');
     });
   });
 
@@ -495,8 +431,9 @@ describe('applyUrlMasking - query parameters', () => {
 
         window.vmtrc?.('trackEvent', 'test-event', { beacon: true });
         expect(sendSpy).toHaveBeenCalledTimes(1);
-        const payload = JSON.parse(sendSpy.mock.calls[0][1]);
-        expect(payload.url).toBe('https://example.com/reset-password?token=*&email=*&utm_source=mail');
+        expect(JSON.parse(sendSpy.mock.calls[0][1]).url).toBe(
+          'https://example.com/reset-password?token=*&email=*&utm_source=mail',
+        );
 
         sendSpy.mockClear();
         window.location = {
@@ -505,62 +442,12 @@ describe('applyUrlMasking - query parameters', () => {
         };
         window.vmtrc?.('trackEvent', 'test-event-2', { beacon: true });
         expect(sendSpy).toHaveBeenCalledTimes(1);
-        const payload2 = JSON.parse(sendSpy.mock.calls[0][1]);
-        expect(payload2.url).toBe('https://example.com/oauth/consent');
+        expect(JSON.parse(sendSpy.mock.calls[0][1]).url).toBe('https://example.com/oauth/consent');
       } finally {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (document as any).currentScript = originalCurrentScript;
         window.location = originalLocation;
         navigator.sendBeacon = originalSendBeacon;
-        delete window.vmtrc;
-        delete window.vmtrcOptions;
-      }
-    });
-
-    it('gracefully ignores invalid or non-array data-mask-query-params', async () => {
-      const originalCurrentScript = document.currentScript;
-      const originalLocation = { ...window.location };
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      const sendSpy = vi.fn();
-
-      const attrs: Record<string, string> = {
-        'data-token': 'test-token',
-        'data-track-page-views': 'false',
-        'data-track-outbound-links': 'false',
-        'data-track-data-attributes': 'false',
-        'data-mask-paths': '123',
-        'data-mask-query-params': 'not-json',
-      };
-
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (document as any).currentScript = {
-        getAttribute: (name: string) => attrs[name] ?? null,
-      };
-      window.location = {
-        ...window.location,
-        hostname: 'example.com',
-        origin: 'https://example.com',
-        href: 'https://example.com/page?foo=bar',
-      };
-      delete window.vmtrcOptions;
-
-      const originalSendBeacon = navigator.sendBeacon;
-      navigator.sendBeacon = sendSpy as unknown as typeof navigator.sendBeacon;
-
-      try {
-        vi.resetModules();
-        await import('../src/main');
-
-        expect(warnSpy).toHaveBeenCalled();
-        window.vmtrc?.('trackEvent', 'test-event', { beacon: true });
-        expect(sendSpy).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(sendSpy.mock.calls[0][1]).url).toBe('https://example.com/page?foo=bar');
-      } finally {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (document as any).currentScript = originalCurrentScript;
-        window.location = originalLocation;
-        navigator.sendBeacon = originalSendBeacon;
-        warnSpy.mockRestore();
         delete window.vmtrc;
         delete window.vmtrcOptions;
       }

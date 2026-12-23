@@ -40,206 +40,73 @@ function getUserDisplayName() {
   return sessionStorage.getItem(KEY_DISPLAY_NAME) || undefined;
 }
 
-type QueryRule =
-  { type: 'strip-all' } | { type: 'mask-all' } | { type: 'strip'; regex: RegExp } | { type: 'mask'; regex: RegExp };
-
-type ParsedMaskPath = {
-  rawLength: number;
-  pathPattern: string;
-  pathRegex: RegExp | null;
-  queryRules: QueryRule[];
-};
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function normalizePathname(pathname: string): string {
-  return pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
-}
-
-function safeDecodeURIComponent(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
-function createQueryKeyRegex(keyPattern: string): RegExp {
-  return new RegExp(`^${escapeRegex(keyPattern).replace(/\*/g, '.*')}$`, 'i');
-}
-
-function parseQueryPattern(queryPattern: string): QueryRule[] {
-  if (!queryPattern) {
-    return [];
+export function applyUrlMasking(url: string, maskPaths: string[] = [], maskQueryParams: string[] = []): string {
+  if (!maskPaths.length && !maskQueryParams.length) {
+    return url;
   }
 
-  const rules: QueryRule[] = [];
-  for (const part of queryPattern.split('&')) {
-    if (!part) {
+  const urlObj = new URL(url);
+  const pathname = urlObj.pathname;
+  let changed = false;
+  let pathMasked = false;
+
+  for (const pattern of maskPaths) {
+    const qIdx = pattern.indexOf('?');
+    const pathPattern = qIdx === -1 ? pattern : pattern.slice(0, qIdx);
+    const queryPattern = qIdx === -1 ? '' : pattern.slice(qIdx + 1);
+
+    if (
+      pathPattern &&
+      !new RegExp(`^${pathPattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]+')}$`).test(pathname)
+    ) {
       continue;
     }
 
-    const eqIdx = part.indexOf('=');
-    if (eqIdx === -1) {
-      const key = safeDecodeURIComponent(part);
-      if (!key) {
-        continue;
+    if (pathPattern && !pathMasked) {
+      if (urlObj.pathname !== pathPattern) {
+        urlObj.pathname = pathPattern;
+        changed = true;
       }
-      if (key === '*') {
-        rules.push({ type: 'strip-all' });
-      } else {
-        rules.push({ type: 'strip', regex: createQueryKeyRegex(key) });
+      pathMasked = true;
+    }
+
+    if (queryPattern === '*') {
+      if (urlObj.search) {
+        urlObj.search = '';
+        changed = true;
       }
-    } else {
-      const key = safeDecodeURIComponent(part.slice(0, eqIdx));
-      if (!key) {
-        continue;
-      }
-      if (key === '*') {
-        rules.push({ type: 'mask-all' });
-      } else {
-        rules.push({ type: 'mask', regex: createQueryKeyRegex(key) });
-      }
-    }
-  }
-
-  return rules;
-}
-
-function parseMaskPath(pattern: string): ParsedMaskPath {
-  const queryIdx = pattern.indexOf('?');
-  const pathPattern = queryIdx === -1 ? pattern : pattern.slice(0, queryIdx);
-  const queryPattern = queryIdx === -1 ? '' : pattern.slice(queryIdx + 1);
-  const normalizedPathPattern = pathPattern ? normalizePathname(pathPattern) : '';
-
-  return {
-    rawLength: pattern.length,
-    pathPattern,
-    pathRegex: normalizedPathPattern
-      ? new RegExp(`^${escapeRegex(normalizedPathPattern).replace(/\*/g, '[^/]+')}$`)
-      : null,
-    queryRules: parseQueryPattern(queryPattern),
-  };
-}
-
-function parseMaskQueryParams(maskQueryParams: string[]): QueryRule[] {
-  const rules: QueryRule[] = [];
-  for (const param of maskQueryParams) {
-    if (!param) {
-      continue;
-    }
-    const normalized = param.endsWith('=*') ? param.slice(0, -2) : param;
-    if (!normalized) {
-      continue;
-    }
-    if (normalized === '*') {
-      rules.push({ type: 'mask-all' });
-    } else {
-      rules.push({ type: 'mask', regex: createQueryKeyRegex(normalized) });
-    }
-  }
-  return rules;
-}
-
-function applyQueryRules(urlObj: URL, rules: QueryRule[]): boolean {
-  if (rules.length === 0 || !urlObj.search) {
-    return false;
-  }
-
-  let modified = false;
-
-  for (const rule of rules) {
-    if (!urlObj.search) {
-      break;
-    }
-
-    if (rule.type === 'strip-all') {
-      urlObj.search = '';
-      modified = true;
-      break;
-    }
-
-    const keys = Array.from(new Set(urlObj.searchParams.keys()));
-    if (rule.type === 'mask-all') {
-      for (const key of keys) {
-        urlObj.searchParams.set(key, '*');
-      }
-      modified = true;
-      continue;
-    }
-
-    for (const key of keys) {
-      if (rule.regex.test(key)) {
-        if (rule.type === 'strip') {
+    } else if (queryPattern && urlObj.search) {
+      for (const pair of queryPattern.split('&')) {
+        const eqIdx = pair.indexOf('=');
+        const key = eqIdx === -1 ? pair : pair.slice(0, eqIdx);
+        if (!key || !urlObj.searchParams.has(key)) {
+          continue;
+        }
+        if (eqIdx === -1) {
           urlObj.searchParams.delete(key);
         } else {
           urlObj.searchParams.set(key, '*');
         }
-        modified = true;
+        changed = true;
       }
     }
   }
 
-  return modified;
-}
-
-export function applyUrlMasking(url: string, maskPaths: string[] = [], maskQueryParams: string[] = []): string {
-  const safeMaskPaths = Array.isArray(maskPaths) ? maskPaths : [];
-  const safeMaskQueryParams = Array.isArray(maskQueryParams) ? maskQueryParams : [];
-
-  if (safeMaskPaths.length === 0 && safeMaskQueryParams.length === 0) {
-    return url;
-  }
-
-  let urlObj: URL;
-  try {
-    urlObj = new URL(url);
-  } catch {
-    return url;
-  }
-
-  const normalizedPathname = normalizePathname(urlObj.pathname);
-  let modified = false;
-  let pathnameMasked = false;
-
-  if (safeMaskPaths.length > 0) {
-    const parsedPaths = safeMaskPaths
-      .filter((pattern): pattern is string => typeof pattern === 'string' && pattern.length > 0)
-      .map(parseMaskPath)
-      .sort((a, b) => b.pathPattern.length - a.pathPattern.length || b.rawLength - a.rawLength);
-
-    for (const parsed of parsedPaths) {
-      const pathMatches = parsed.pathRegex === null || parsed.pathRegex.test(normalizedPathname);
-      if (!pathMatches) {
-        continue;
+  if (urlObj.search && maskQueryParams.length) {
+    for (const param of maskQueryParams) {
+      if (param === '*') {
+        urlObj.search = '';
+        changed = true;
+        break;
       }
-
-      if (!pathnameMasked && parsed.pathPattern) {
-        if (urlObj.pathname !== parsed.pathPattern) {
-          urlObj.pathname = parsed.pathPattern;
-          modified = true;
-        }
-        pathnameMasked = true;
-      }
-
-      if (applyQueryRules(urlObj, parsed.queryRules)) {
-        modified = true;
+      if (urlObj.searchParams.has(param)) {
+        urlObj.searchParams.set(param, '*');
+        changed = true;
       }
     }
   }
 
-  if (safeMaskQueryParams.length > 0) {
-    const globalQueryRules = parseMaskQueryParams(
-      safeMaskQueryParams.filter((param): param is string => typeof param === 'string'),
-    );
-    if (applyQueryRules(urlObj, globalQueryRules)) {
-      modified = true;
-    }
-  }
-
-  return modified ? urlObj.toString() : url;
+  return changed ? urlObj.toString() : url;
 }
 
 function getCurrentUrl() {
@@ -334,14 +201,14 @@ export class Vemetric implements IVemetric {
       return false;
     }
 
-    this.options = {
-      ...DEFAULT_OPTIONS,
-      ...options,
-      maskPaths: Array.isArray(options.maskPaths) ? [...options.maskPaths] : DEFAULT_OPTIONS.maskPaths,
-      maskQueryParams: Array.isArray(options.maskQueryParams)
-        ? [...options.maskQueryParams]
-        : DEFAULT_OPTIONS.maskQueryParams,
+    this.options = { ...DEFAULT_OPTIONS, ...options };
+    const pathLen = (p: string) => {
+      const i = p.indexOf('?');
+      return i === -1 ? p.length : i;
     };
+    this.options.maskPaths = this.options.maskPaths
+      ?.slice()
+      .sort((a, b) => pathLen(b) - pathLen(a) || b.length - a.length);
     this.isInitialized = true;
     this.needsPageLeave = false;
     this.lastSignalAt = 0;

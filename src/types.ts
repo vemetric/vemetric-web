@@ -8,20 +8,7 @@ export type Options = {
   trackDataAttributes?: boolean;
   allowCookies?: boolean;
   allowLocalhost?: boolean;
-  /**
-   * Patterns for masking URL path segments and/or path-scoped query parameters.
-   *
-   * - Path only: `'/product/*'` masks the pathname while preserving query parameters.
-   * - Mask specific query params: `'/reset-password?token=*'` replaces matching values with `'*'`.
-   * - Strip specific query params: `'/reset-password?token'` removes matching parameters.
-   * - Strip all query params: `'/oauth/consent?*'` removes the entire query string (`'?*'` applies to all paths).
-   * - Mask all query param values: `'/oauth/consent?*=*'` replaces every parameter value with `'*'`.
-   */
   maskPaths?: string[];
-  /**
-   * Query parameter names (or wildcard patterns such as `'*_token'` or `'*'`)
-   * whose values should be masked to `'*'` across all paths. Matching is case-insensitive.
-   */
   maskQueryParams?: string[];
   sdk?: string;
   sdkVersion?: string;
