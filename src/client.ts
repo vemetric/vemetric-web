@@ -16,7 +16,6 @@ const DEFAULT_OPTIONS: Options = {
   allowCookies: false,
   allowLocalhost: false,
   maskPaths: [],
-  maskQueryParams: [],
   sdk: 'script',
   sdkVersion: '%VEMETRIC_SDK_VERSION%',
 };
@@ -40,73 +39,43 @@ function getUserDisplayName() {
   return sessionStorage.getItem(KEY_DISPLAY_NAME) || undefined;
 }
 
-export function applyUrlMasking(url: string, maskPaths: string[] = [], maskQueryParams: string[] = []): string {
-  if (!maskPaths.length && !maskQueryParams.length) {
+function applyUrlMasking(url: string, maskPaths: string[] = []): string {
+  if (maskPaths.length === 0) {
     return url;
   }
 
   const urlObj = new URL(url);
   const pathname = urlObj.pathname;
-  let changed = false;
   let pathMasked = false;
+  let matched = false;
 
   for (const pattern of maskPaths) {
-    const qIdx = pattern.indexOf('?');
-    const pathPattern = qIdx === -1 ? pattern : pattern.slice(0, qIdx);
-    const queryPattern = qIdx === -1 ? '' : pattern.slice(qIdx + 1);
+    const [pathPattern, queryPattern] = pattern.split('?');
 
-    if (
-      pathPattern &&
-      !new RegExp(`^${pathPattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]+')}$`).test(pathname)
-    ) {
+    if (pathPattern && !new RegExp(`^${pathPattern.replace(/\*/g, '[^/]+')}$`).test(pathname)) {
       continue;
     }
 
     if (pathPattern && !pathMasked) {
-      if (urlObj.pathname !== pathPattern) {
-        urlObj.pathname = pathPattern;
-        changed = true;
-      }
+      urlObj.pathname = pathPattern;
       pathMasked = true;
     }
 
     if (queryPattern === '*') {
-      if (urlObj.search) {
-        urlObj.search = '';
-        changed = true;
-      }
-    } else if (queryPattern && urlObj.search) {
+      urlObj.search = '';
+    } else if (queryPattern) {
       for (const pair of queryPattern.split('&')) {
-        const eqIdx = pair.indexOf('=');
-        const key = eqIdx === -1 ? pair : pair.slice(0, eqIdx);
-        if (!key || !urlObj.searchParams.has(key)) {
-          continue;
-        }
-        if (eqIdx === -1) {
-          urlObj.searchParams.delete(key);
-        } else {
+        const key = pair.split('=')[0];
+        if (key && urlObj.searchParams.has(key)) {
           urlObj.searchParams.set(key, '*');
         }
-        changed = true;
       }
     }
+
+    matched = true;
   }
 
-  if (urlObj.search && maskQueryParams.length) {
-    for (const param of maskQueryParams) {
-      if (param === '*') {
-        urlObj.search = '';
-        changed = true;
-        break;
-      }
-      if (urlObj.searchParams.has(param)) {
-        urlObj.searchParams.set(param, '*');
-        changed = true;
-      }
-    }
-  }
-
-  return changed ? urlObj.toString() : url;
+  return matched ? urlObj.toString() : url;
 }
 
 function getCurrentUrl() {
@@ -124,7 +93,7 @@ function isLocalhostBlocked(options: Options) {
 
 function getBasicEventData(options?: Options) {
   const url = getCurrentUrl();
-  const maskedUrl = applyUrlMasking(url, options?.maskPaths, options?.maskQueryParams);
+  const maskedUrl = applyUrlMasking(url, options?.maskPaths);
 
   return {
     url: maskedUrl,
@@ -159,19 +128,11 @@ function getBaseHeaders(options: Options) {
 }
 
 function getBasicEventHeaders(options?: Options) {
-  const currentUrl = getCurrentUrl();
   let referrer = document.referrer || undefined;
-  if (referrer === currentUrl) {
+  if (referrer === getCurrentUrl()) {
     referrer = undefined;
-  } else if (referrer) {
-    try {
-      const currentOrigin = new URL(currentUrl).origin;
-      if (new URL(referrer).origin === currentOrigin) {
-        referrer = applyUrlMasking(referrer, options?.maskPaths, options?.maskQueryParams);
-      }
-    } catch {
-      // Ignore invalid referrer or current URL
-    }
+  } else if (referrer && referrer.startsWith(`${window.location.origin}/`)) {
+    referrer = applyUrlMasking(referrer, options?.maskPaths);
   }
 
   return {
@@ -202,13 +163,7 @@ export class Vemetric implements IVemetric {
     }
 
     this.options = { ...DEFAULT_OPTIONS, ...options };
-    const pathLen = (p: string) => {
-      const i = p.indexOf('?');
-      return i === -1 ? p.length : i;
-    };
-    this.options.maskPaths = this.options.maskPaths
-      ?.slice()
-      .sort((a, b) => pathLen(b) - pathLen(a) || b.length - a.length);
+    this.options.maskPaths?.sort((a, b) => b.length - a.length);
     this.isInitialized = true;
     this.needsPageLeave = false;
     this.lastSignalAt = 0;

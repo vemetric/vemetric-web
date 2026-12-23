@@ -55,15 +55,6 @@ if (scriptElement) {
       console.warn('Failed to parse mask paths:', e);
     }
   }
-
-  const maskQueryParams = scriptElement.getAttribute('data-mask-query-params');
-  if (maskQueryParams) {
-    try {
-      options.maskQueryParams = JSON.parse(maskQueryParams);
-    } catch (e) {
-      console.warn('Failed to parse mask query params:', e);
-    }
-  }
 }
 
 vemetric.init(options);

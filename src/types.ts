@@ -9,7 +9,6 @@ export type Options = {
   allowCookies?: boolean;
   allowLocalhost?: boolean;
   maskPaths?: string[];
-  maskQueryParams?: string[];
   sdk?: string;
   sdkVersion?: string;
 };
