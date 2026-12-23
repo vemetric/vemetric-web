@@ -163,7 +163,7 @@ export class Vemetric implements IVemetric {
     }
 
     this.options = { ...DEFAULT_OPTIONS, ...options };
-    this.options.maskPaths?.sort((a, b) => b.length - a.length);
+    this.options.maskPaths?.sort((a, b) => b.split('?')[0].length - a.split('?')[0].length);
     this.isInitialized = true;
     this.needsPageLeave = false;
     this.lastSignalAt = 0;

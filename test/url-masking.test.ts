@@ -97,6 +97,13 @@ describe('URL Masking', () => {
         '/product/*/detail/*', // This should match first
       ]),
     ).toBe('https://example.com/product/*/detail/*');
+
+    expect(
+      await trackAndGetUrl('https://example.com/product/123/detail/abc?token=secret&email=a@b.com', [
+        '/product/*/*/abc?token=*&email=*', // Longer full string, shorter path prefix
+        '/product/*/detail/*', // Longer path prefix should win pathname masking
+      ]),
+    ).toBe('https://example.com/product/*/detail/*?token=*&email=*');
   });
 
   it('should only apply if same amount of segments match', async () => {
