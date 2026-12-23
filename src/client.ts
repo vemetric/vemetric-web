@@ -46,15 +46,36 @@ function applyUrlMasking(url: string, maskPaths: string[] = []): string {
 
   const urlObj = new URL(url);
   const pathname = urlObj.pathname;
+  let pathMasked = false;
+  let matched = false;
 
-  const regexMaskPaths = maskPaths.map((url) => new RegExp(`^${url.replace(/\*/g, '[^/]+')}$`));
-  for (let i = 0; i < regexMaskPaths.length; i++) {
-    if (regexMaskPaths[i].test(pathname)) {
-      urlObj.pathname = maskPaths[i];
-      return urlObj.toString();
+  for (const pattern of maskPaths) {
+    const [pathPattern, queryPattern] = pattern.split('?');
+
+    if (pathPattern && !new RegExp(`^${pathPattern.replace(/\*/g, '[^/]+')}$`).test(pathname)) {
+      continue;
     }
+
+    if (pathPattern && !pathMasked) {
+      urlObj.pathname = pathPattern;
+      pathMasked = true;
+    }
+
+    if (queryPattern === '*') {
+      urlObj.search = '';
+    } else if (queryPattern) {
+      for (const pair of queryPattern.split('&')) {
+        const key = pair.split('=')[0];
+        if (key && urlObj.searchParams.has(key)) {
+          urlObj.searchParams.set(key, '*');
+        }
+      }
+    }
+
+    matched = true;
   }
-  return url;
+
+  return matched ? urlObj.toString() : url;
 }
 
 function getCurrentUrl() {
@@ -106,10 +127,12 @@ function getBaseHeaders(options: Options) {
   };
 }
 
-function getBasicEventHeaders() {
+function getBasicEventHeaders(options?: Options) {
   let referrer = document.referrer || undefined;
   if (referrer === getCurrentUrl()) {
     referrer = undefined;
+  } else if (referrer && referrer.startsWith(`${window.location.origin}/`)) {
+    referrer = applyUrlMasking(referrer, options?.maskPaths);
   }
 
   return {
@@ -140,7 +163,7 @@ export class Vemetric implements IVemetric {
     }
 
     this.options = { ...DEFAULT_OPTIONS, ...options };
-    this.options.maskPaths?.sort((a, b) => b.length - a.length);
+    this.options.maskPaths?.sort((a, b) => b.split('?')[0].length - a.split('?')[0].length);
     this.isInitialized = true;
     this.needsPageLeave = false;
     this.lastSignalAt = 0;
@@ -302,7 +325,7 @@ export class Vemetric implements IVemetric {
     if (beacon) {
       this.sendBeacon('/e', payload);
     } else {
-      const headers = getBasicEventHeaders();
+      const headers = getBasicEventHeaders(this.options);
       await this.sendRequest('/e', payload, headers);
     }
   }
